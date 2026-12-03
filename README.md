@@ -207,22 +207,27 @@ The bid a bthread produces can request events, wait on events, or block events i
 
 Bids may also spawn child bthreads via `:bthreads`. Spawned bthreads are keyed by name and initialized by being notified with a `nil` event. If spawned during init, they can observe the first event; if spawned in response to an event, they only observe subsequent events.
 
+A bthread given in `:bthreads` must be a new instance each time it is spawned, so build it in a function step:
+
 ```clojure
+(defn make-child
+  []
+  (b/scenario [{:request #{:b}}]))
 
 (b/scenario [(fn [_]
-               {:request #{:a}
-                :bthreads {:child (b/scenario [{:request #{:b}}])}})])
+               {:bid {:request #{:a}
+                      :bthreads {:child (make-child)}}})])
 ```
 
-Watch out! Bthreads are stateful, and so using a literal bid with `:bthreads` should be avoided.
+Watch out! Do not spawn from a literal step or a `def`:
 
 ```clojure
-
+;; Don't do this
 (b/scenario [{:request #{:a}
-              :bthreads {:child (b/scenario [{:request #{:b}}])}}])
+              :bthreads {:child (make-child)}}])
 ```
 
-This will cause the model checker to malfunction, because the bthread will have stale state.
+`(make-child)` runs once, when the scenario is built, so the step hands over the same instance every time it runs: in a loop, on a second spawn, or when the model checker explores a second path to it. A reused instance does not start over; it carries on from where it was. Pavlov rejects a spawned bthread that has already been used: the program requests a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, which `execute!` ends with and the model checker reports as a safety violation. Plain map bthreads keep no state and may be spawned any number of times.
 
 ## Bthread constructors
 `scenario` is the default way to create bthreads, and will likely be the best choice for 90% of the bthreads you need. However, in some cases, a different constructor can be useful:

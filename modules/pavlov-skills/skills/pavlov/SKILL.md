@@ -15,6 +15,7 @@ The following are important pavlov idioms.
 3. Avoid abstractions on top of pavlov. Use data literals for bids unless there is a good reason not to. A human reading through a b/scenario and then coming across a function call is a cognitive cost. Consider whether it is worth it.
 4. Group bthreads into domains, and domains in modules. Model check the modules primarily and the domains where it makes sense. Be careful about model checking huge applications unless there is a reason to to so.
 5. All the bthreads in an application don't need to be created when the bprogram starts. A bthread can listen for the triggering event and then its bid can create the bthreads for that workflow. This also allows those bthread constructors to be passed arguments on init from the triggering event, which can be useful
+6. A bthread given in `:bthreads` must be a new instance each time it is spawned. Spawn from a function step, e.g. `(fn [{:keys [event]}] {:bid {:bthreads {:child (make-child event)}}})`, never from a literal step or a `def`: a literal step hands over the same instance every time it runs (in a loop, on a second spawn, or on a second model-checker path), and a reused instance carries on from where it was. Pavlov rejects a reused instance with a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event. Plain map bthreads are stateless and may be spawned repeatedly.
 
 ## Choose your path
 

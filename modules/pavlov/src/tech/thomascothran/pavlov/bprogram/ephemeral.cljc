@@ -35,6 +35,10 @@
    - If a bid returns `:bthreads` in response to an event, spawned bthreads are
      initialized after that event is processed and only receive subsequent events
      they request or wait on.
+   - A spawned bthread must be a new instance. A reused one is not notified;
+     instead the program requests a terminal
+     `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event. See
+     `tech.thomascothran.pavlov.bthread`.
 
    If no event is selected, `execute!` will terminate the program. `make-program!`,
    on the other hand, returns a bprogram that continues to wait for external events

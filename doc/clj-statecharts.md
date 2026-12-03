@@ -83,6 +83,10 @@ removes them. A globally blocked request cannot advance the chart.
 - `:hot` is true if any active contribution is hot. Child `:bthreads` maps are
   combined, rejecting duplicate names. These retain ordinary Pavlov spawning
   semantics: they are not state-scoped actors or automatically cancelled on exit.
+  As anywhere in Pavlov, a spawned bthread must be a new instance each time it
+  is spawned, so a `::bid` with `:bthreads` should be a function that builds
+  the children, e.g. `(fn [_] {:bthreads {:child (make-child)}})`, not a
+  literal bid holding an instance.
 - Nil/missing state bids contribute nothing; they do not terminate the chart.
   A configuration with no requests, waits, or blocks has no further activity in
   a Pavlov program.

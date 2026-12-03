@@ -51,6 +51,39 @@ with `submit-event!` that are still waiting in the input queue. Asynchronous
 replies, such as IO results sent through `on-complete!`, still arrive through
 `submit-event!`. Use `:terminate-on-deadlock false` to wait for them.
 
+### Change: spawning a reused bthread instance is an error
+
+A bthread given in `:bthreads` must be a new instance each time it is
+spawned. Spawning does not reset a bthread, so a reused instance carried on
+from where it was: it could run a later step with a `nil` event (for example
+`{:type :child-woke :by nil}`), and the model checker could report false
+violations on a second path to the spawn. This typically came from spawning in
+a literal step, `{:bthreads {:child (make-child)}}`, which evaluates
+`(make-child)` once, when the parent is built.
+
+Now, when a spawned bthread's state is not nil (it has already been used), or
+the same instance is spawned under two names at once, Pavlov does not notify
+it. In its place, the program requests a terminal
+`:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with
+`:bthread-name`, `:parent`, a `:message` and `:invariant-violated true`.
+`execute!` ends with that event, and `check/check` reports it as a safety
+violation, with the path to the spawn. Plain map bthreads keep no state and may
+still be spawned any number of times.
+
+To fix, spawn from a function step:
+`(fn [_] {:bid {:bthreads {:child (make-child)}}})`. Docs and examples that
+spawned from literal steps now do so.
+
+#### What can break
+
+1. **Programs that spawn one instance more than once** now end with
+   `::reused-bthread-instance` instead of running on.
+2. **Custom `BThread` implementations** whose `state` is not nil before the
+   first notification are treated as reused when spawned. `state` must be nil
+   until the bthread is first notified.
+3. **Children whose state was set with `set-state` before spawning** are
+   treated as reused.
+
 ## 5.0
 
 ### Breaking change: a request is satisfied only by an equal event
