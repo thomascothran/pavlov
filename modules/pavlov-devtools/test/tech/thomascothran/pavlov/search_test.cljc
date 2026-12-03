@@ -136,6 +136,19 @@
   (identifier [_ state] state))
 
 (defn make-spawned-environment-liveness-bug-repro
+  "Regression fixture for the navigator's successor cache (commit 9fec1df).
+
+  Unlike the other fixtures, ::init deliberately spawns ::create from a literal
+  step, so every time ::init is re-notified with :b it hands over the same
+  instance. Do not copy this: spawned bthreads must be new instances, built in
+  a function step. Here the reuse is the point. Without the successor cache a
+  repeated `succ` from the same state re-notifies ::init, and the reused child
+  makes the second call disagree with the first. With a function step every
+  `succ` gets a new child and agrees with the first even without the cache, so
+  the test would no longer catch the regression.
+
+  In a whole run the child is spawned once, because the cache computes each
+  state's successors only once."
   []
   {::scenario
    (b/bids [{:wait-on #{:c}}
