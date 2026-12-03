@@ -349,13 +349,15 @@
            bid))))
 
 (deftest test-on-with-bthread-creation
-  (let [created-bthread (b/bids {:request #{:c}})
+  (let [!created (atom nil)
         bthread (b/on :a (fn [_]
-                           {:bthreads created-bthread}))
+                           (let [created-bthread (b/bids [{:request #{:c}}])]
+                             (reset! !created created-bthread)
+                             {:bthreads {:created created-bthread}})))
         _ (b/notify! bthread nil)
         bid-b (b/notify! bthread {:type :a})]
-    (is (identical? created-bthread
-                    (get bid-b :bthreads))
+    (is (identical? @!created
+                    (get-in bid-b [:bthreads :created]))
         "Should return bthreads")))
 
 (deftest test-on-any
@@ -387,14 +389,16 @@
            bid-c))))
 
 (deftest test-on-any-with-bthread-creation
-  (let [created-bthread (b/bids {:request #{:c}})
+  (let [!created (atom nil)
         bthread (b/on-any #{:a}
                           (fn [_]
-                            {:bthreads created-bthread}))
+                            (let [created-bthread (b/bids [{:request #{:c}}])]
+                              (reset! !created created-bthread)
+                              {:bthreads {:created created-bthread}})))
         _ (b/notify! bthread nil)
         bid-b (b/notify! bthread {:type :a})]
-    (is (identical? created-bthread
-                    (get bid-b :bthreads))
+    (is (identical? @!created
+                    (get-in bid-b [:bthreads :created]))
         "Should return bthreads")))
 
 (deftest test-after-all

@@ -150,16 +150,17 @@
                        {:_state :a})))))
 
 (deftest child-bids-are-combined-without-name-overwrites
-  (let [child (b/bids [{:request #{:child}}])
+  (let [make-child (fn [] (b/bids [{:request #{:child}}]))
         chart {:id :children :initial :a
-               ::sc/bid {:bthreads {:one child}}
-               :states {:a {::sc/bid {:bthreads {:two child}}}}}]
+               ::sc/bid (fn [_] {:bthreads {:one (make-child)}})
+               :states {:a {::sc/bid (fn [_] {:bthreads {:two (make-child)}})}}}]
     (is (= #{:one :two}
            (set (keys (:bthreads (sc/state->bid chart {:_state :a}))))))
     (is (thrown-with-msg?
          #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
          #"duplicate child"
-         (sc/state->bid (assoc-in chart [:states :a ::sc/bid :bthreads] {:one child})
+         (sc/state->bid (assoc-in chart [:states :a ::sc/bid]
+                                  (fn [_] {:bthreads {:one (make-child)}}))
                        {:_state :a})))))
 
 (deftest custom-events-use-pavlov-event-type

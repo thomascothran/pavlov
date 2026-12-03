@@ -57,9 +57,9 @@
 (deftest spawn-only-bthread-checked-by-model-checker
   (testing "Model checker should handle spawn-only bthreads"
     (let [spawned-event {:type :spawned :terminal true}
-          spawned-bthreads {:spawned (b/bids [{:wait-on #{:start}}
-                                              {:request #{spawned-event}}])}
-          parent (b/bids [{:bthreads spawned-bthreads}])
+          parent (b/bids [(fn [_]
+                            {:bthreads {:spawned (b/bids [{:wait-on #{:start}}
+                                                          {:request #{spawned-event}}])}})])
           starter (b/bids [{:request #{:start}}])
           result (check/check {:bthreads [[:parent parent]
                                           [:starter starter]]
@@ -758,9 +758,10 @@
             :environment-bthreads {::init
                                    (b/bids [{:request #{:a}}
                                             {:request #{:b}}
-                                            {:bthreads
-                                             {::create
-                                              (b/bids [{:request #{:c}}])}}])}
+                                            (fn [_]
+                                              {:bthreads
+                                               {::create
+                                                (b/bids [{:request #{:c}}])}})])}
             :possible #{::done}
             :check-deadlock? false})]
 

@@ -106,9 +106,10 @@
    ::init
    (b/bids [{:request #{:a}}
             {:request #{:b}}
-            {:bthreads
-             {::create
-              (b/bids [{:request #{:c}}])}}])})
+            (fn [_]
+              {:bthreads
+               {::create
+                (b/bids [{:request #{:c}}])}})])})
 
 (comment
   (tap> (pnav/root (make-branching-bthreads))))
@@ -420,9 +421,9 @@
       (is lts))))
 
 (deftest test-spawning-bthreads
-  (let [bthread-b (b/bids [{:request #{:b}}])
-        bthread-a (b/bids [{:bthreads {:bthread-b bthread-b}
-                            :request #{:d}}])
+  (let [bthread-a (b/bids [(fn [_]
+                             {:bthreads {:bthread-b (b/bids [{:request #{:b}}])}
+                              :request #{:d}})])
         bthread-c (b/bids [{:wait-on #{:b}}
                            {:request #{:c}}])
         bthread-d (b/bids [{:wait-on #{:e}}

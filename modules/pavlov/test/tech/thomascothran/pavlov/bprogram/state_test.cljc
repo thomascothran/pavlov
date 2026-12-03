@@ -329,8 +329,9 @@
         "Bob's old request entry is removed even though his request was not selected")))
 
 (deftest spawned-children-are-notified-by-their-requested-event
-  (let [parent (b/bids [{:bthreads {:alice (customer :steak)
-                                    :bob (customer :vegan-salad)}}])
+  (let [parent (b/bids [(fn [_]
+                          {:bthreads {:alice (customer :steak)
+                                      :bob (customer :vegan-salad)}})])
         state (s/init [[:parent parent]])
         next-state (s/step state (order :vegan-salad))]
     (is (= {:request #{(order :steak)}}
@@ -349,12 +350,17 @@
     (is (= (rebuilt-indexes next-state) (indexes next-state)))))
 
 (deftest replaced-requester-loses-its-data-bearing-request
-  (let [replacement (b/bids [{:request #{(order :vegan-salad)}}])
+  (let [!replacement (atom nil)
+        make-replacement (fn []
+                           (let [replacement (b/bids [{:request #{(order :vegan-salad)}}])]
+                             (reset! !replacement replacement)
+                             replacement))
         state (s/init [[:manager (b/bids [{:request #{:change-order}}
-                                          {:bthreads {:worker replacement}}])]
+                                          (fn [_]
+                                            {:bthreads {:worker (make-replacement)}})])]
                        [:worker {:request #{(order :steak)}}]])
         next-state (s/step state :change-order)]
-    (is (identical? replacement (get-in next-state [:name->bthread :worker])))
+    (is (identical? @!replacement (get-in next-state [:name->bthread :worker])))
     (is (= {:request #{(order :vegan-salad)}}
            (get-in next-state [:bthread->bid :worker])))
     (is (= (rebuilt-indexes next-state) (indexes next-state)))
@@ -391,7 +397,8 @@
     (is (not (contains? (indexed-bthreads (:blocks next-state)) :worker)))))
 
 (deftest init-deregisters-spawn-only-parent
-  (let [parent (b/bids [{:bthreads {:child (b/bids [{:wait-on #{:go}}])}}])
+  (let [parent (b/bids [(fn [_]
+                          {:bthreads {:child (b/bids [{:wait-on #{:go}}])}})])
         state (s/init [[:parent parent]])]
     (is (not (contains? (:name->bthread state) :parent)))
     (is (not-any? #{:parent} (:bthreads-by-priority state)))
@@ -401,8 +408,9 @@
     (is (contains? (indexed-bthreads (:waits state)) :child))))
 
 (deftest step-deregisters-spawned-child-that-terminates
-  (let [parent (b/bids [{:bthreads {:child (b/bids [{:wait-on #{:go}}
-                                                    nil])}}])
+  (let [parent (b/bids [(fn [_]
+                          {:bthreads {:child (b/bids [{:wait-on #{:go}}
+                                                      nil])}})])
         state (s/init [[:parent parent]])
         next-state (s/step state {:type :go})]
     (is (not (contains? (:name->bthread next-state) :child)))
@@ -423,14 +431,18 @@
     (is (= #{:child} (get-in state [:waits :new-event])))))
 
 (deftest respawning-same-child-name-does-not-duplicate-priority-entry
-  (let [first-child (b/bids [{:wait-on #{:go}}])
-        second-child (b/bids [{:wait-on #{:go}}])
-        parent (b/bids [{:request #{:tick}
-                         :bthreads {:child first-child}}
-                        {:request #{:tick}
-                         :bthreads {:child second-child}}])
+  (let [!children (atom [])
+        make-child (fn []
+                     (let [child (b/bids [{:wait-on #{:go}}])]
+                       (swap! !children conj child)
+                       child))
+        spawn-child (fn [_]
+                      {:request #{:tick}
+                       :bthreads {:child (make-child)}})
+        parent (b/bids [spawn-child spawn-child])
         state (s/init [[:parent parent]])
-        next-state (s/step state :tick)]
+        next-state (s/step state :tick)
+        [first-child second-child] @!children]
     (is (identical? first-child (get-in state [:name->bthread :child])))
     (is (identical? second-child (get-in next-state [:name->bthread :child]))
         "The parent advanced and respawned the child")
@@ -439,7 +451,8 @@
                           (:bthreads-by-priority next-state)))))))
 
 (deftest spawned-child-preserves-equal-priority-for-map-bthreads
-  (let [parent (b/bids [{:bthreads {:child (b/bids [{:request #{:child}}])}}])
+  (let [parent (b/bids [(fn [_]
+                          {:bthreads {:child (b/bids [{:request #{:child}}])}})])
         sibling (b/bids [{:request #{:sibling}}])
         state (s/init {:parent parent
                        :sibling sibling})]
@@ -464,27 +477,36 @@
 
 (deftest retiring-a-name-does-not-retire-its-replacement
   (doseq [ordered? [true false]]
-    (let [replacement (b/bids [{:request #{:new-work}}])
+    (let [!replacement (atom nil)
+          make-replacement (fn []
+                             (let [replacement (b/bids [{:request #{:new-work}}])]
+                               (reset! !replacement replacement)
+                               replacement))
           bthreads [[:spawner (b/bids [{:wait-on #{:replace}}
-                                     {:bthreads {:worker replacement}}])]
+                                     (fn [_]
+                                       {:bthreads {:worker (make-replacement)}})])]
                     [:worker (b/bids [{:wait-on #{:replace} :block #{:new-work}}])]]
           next-state (s/step (s/init (if ordered? bthreads (into {} bthreads))) :replace)]
       (is (= :new-work (:next-event next-state)))
-      (is (identical? replacement (get-in next-state [:name->bthread :worker])))
+      (is (identical? @!replacement (get-in next-state [:name->bthread :worker])))
       (is (= {:new-work #{:worker}} (:requests next-state)))
       (is (empty? (:blocks next-state)))
       (is (= #{:worker} (set (:bthreads-by-priority next-state)))))))
 
 (deftest self-replacement-keeps-its-priority
   (doseq [startup? [true false]]
-    (let [replacement (b/bids [{:request #{:new-work}}])
-          spawn {:bthreads {:worker replacement}}
+    (let [!replacement (atom nil)
+          make-replacement (fn []
+                             (let [replacement (b/bids [{:request #{:new-work}}])]
+                               (reset! !replacement replacement)
+                               replacement))
+          spawn (fn [_] {:bthreads {:worker (make-replacement)}})
           initial (s/init [[:worker (b/bids (if startup? [spawn] [{:wait-on #{:replace}} spawn]))]
                                [:other {:request #{:other}}]])
           next-state (if startup? initial (s/step initial :replace))]
       (is (= :new-work (:next-event next-state)))
       (is (= [:worker :other] (:bthreads-by-priority next-state)))
-      (is (identical? replacement (get-in next-state [:name->bthread :worker]))))))
+      (is (identical? @!replacement (get-in next-state [:name->bthread :worker]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Spawned bthreads must be new instances
