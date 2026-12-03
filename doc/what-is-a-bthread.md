@@ -101,7 +101,7 @@ A bthread given in `:bthreads` must be a new instance each time it is spawned. B
 
 A literal step such as `{:bthreads {:child (make-child)}}` calls `make-child` once, when the scenario is built, and hands over that same instance every time the step runs. The step can run more than once: in a loop, when the parent spawns again, or when the model checker explores a second path to it. A reused instance does not start over. It carries on from where it was, and may run a later step with a `nil` event.
 
-Pavlov rejects a spawned bthread that has already been used (its state is not `nil`), or that is spawned under two names at once. In its place, the program requests a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with `:bthread-name`, `:parent`, a `:message` and `:invariant-violated true`. `execute!` ends with that event, and the model checker reports it as a safety violation, with the path that led to it. Plain map bthreads keep no state, so the same map may be spawned any number of times.
+Running a program does not check for this, but the model checker does. It reports a spawned instance that was spawned before, on any explored path, or that is spawned under two names at once, as a safety violation: a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with `:bthread-name`, `:parent` (when known), a `:message` and `:invariant-violated true`, and the path that led to it. Plain map bthreads keep no state, so the same map may be spawned any number of times.
 
 The behavioral program collects the bids from every active bthread, filters out any events that are currently blocked, and then selects the highest-priority unblocked event.
 

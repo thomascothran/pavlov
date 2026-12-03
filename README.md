@@ -227,7 +227,7 @@ Watch out! Do not spawn from a literal step or a `def`:
               :bthreads {:child (make-child)}}])
 ```
 
-`(make-child)` runs once, when the scenario is built, so the step hands over the same instance every time it runs: in a loop, on a second spawn, or when the model checker explores a second path to it. A reused instance does not start over; it carries on from where it was. Pavlov rejects a spawned bthread that has already been used: the program requests a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, which `execute!` ends with and the model checker reports as a safety violation. Plain map bthreads keep no state and may be spawned any number of times.
+`(make-child)` runs once, when the scenario is built, so the step hands over the same instance every time it runs: in a loop, on a second spawn, or when the model checker explores a second path to it. A reused instance does not start over; it carries on from where it was. The model checker reports a spawned instance that was spawned before, on any explored path, as a `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` safety violation. Plain map bthreads keep no state and may be spawned any number of times.
 
 ## Bthread constructors
 `scenario` is the default way to create bthreads, and will likely be the best choice for 90% of the bthreads you need. However, in some cases, a different constructor can be useful:

@@ -115,6 +115,12 @@
   ;; => {:safety-violations [{:event {:type :double-work-error, ...}, :path [...], :state {...}}]}
   ```
 
+  The checker also reports a spawned bthread instance that was spawned before,
+  on any explored path, as a
+  `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` safety
+  violation. Build spawned bthreads in function steps; see
+  `tech.thomascothran.pavlov.search.spawn`.
+
   ### Hot-State Liveness
 
   Liveness is expressed behaviorally with `:hot true` on bids. A violation

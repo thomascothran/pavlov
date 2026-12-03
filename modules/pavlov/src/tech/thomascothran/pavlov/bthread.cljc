@@ -64,10 +64,10 @@
   (in a loop, on a second spawn, or on a second model-checker path). A reused
   instance does not start over; it carries on from where it was.
 
-  Pavlov rejects a spawned bthread whose state is not nil (it has already been
-  used), or that is spawned under two names at once. In its place, the program
-  requests a terminal `::reused-bthread-instance` event with `:bthread-name`,
-  `:parent`, `:message` and `:invariant-violated true`. Plain maps are
+  The model checker reports a spawned instance that has been spawned before,
+  on any explored path, or that is spawned under two names at once, as a
+  terminal `::reused-bthread-instance` event with `:bthread-name`, `:parent`
+  (when known), `:message` and `:invariant-violated true`. Plain maps are
   stateless and may be spawned any number of times.
 
   ## Available Bthread Constructors
@@ -96,8 +96,6 @@
    - Bthreads are stateful; create new instances via functions, rather than `def`
      + Functions that take bthreads will almost always mutate them
      + Spawn children from function steps, so each spawn gets a new instance
-   - A custom `BThread` implementation must return nil from `state` until it
-     is first notified; spawning treats non-nil state as a reused instance
    - `notify!` is for REPL/testing only; bprograms call it internally
    - Errors in bthreads emit `:tech.thomascothran.pavlov.bthread/unhandled-step-fn-error`. You should catch your own errors and not rely on this
    - Return `nil` from a bid to terminate and deregister the bthread
@@ -375,12 +373,9 @@
   A nil bid terminates the bthread. A terminating result cannot also specify
   `:next-step`. Cursor movement never invokes another step immediately.
 
-  A bid's `:bthreads` must hold new instances each time it is spawned. Spawn
-  from a function step, e.g. `(fn [_] {:bid {:bthreads {:child (make-child)}}})`,
-  not from a literal step: a literal step is evaluated once, when the scenario
-  is built, and hands over the same instance every time it runs. A reused
-  instance carries on from where it was, and Pavlov rejects it with a terminal
-  `::reused-bthread-instance` event. See the namespace docstring.
+  Spawn children from a function step, e.g.
+  `(fn [_] {:bid {:bthreads {:child (make-child)}}})`, so each spawn gets a new
+  instance. See the namespace docstring.
 
   Options:
   - `:initial-state` - any immutable value supplied to the first function step

@@ -1152,7 +1152,7 @@
 ;;
 ;; A child bthread held in a parent's literal step is one instance. When the
 ;; checker explores a second path to that step, the parent hands over the
-;; instance that already ran on the first path. Pavlov reports this as a
+;; instance that already ran on the first path. The checker reports this as a
 ;; `::b/reused-bthread-instance` safety violation.
 
 (def ^:private reused-bthread-instance
@@ -1226,8 +1226,9 @@
         violation (first (:safety-violations result))]
     (is (= #{reused-bthread-instance} (violation-types result))
         "The checker reports the reuse, not a child woken by a nil event")
-    (is (= {:bthread-name ::child :parent :parent}
-           (select-keys (:event violation) [:bthread-name :parent])))))
+    (is (= ::child (:bthread-name (:event violation))))
+    (is (= :start (e/type (peek (:path violation))))
+        "The path ends with the event that spawned the reused instance")))
 
 (deftest function-spawn-reached-by-two-paths-passes
   (is (nil? (check/check
@@ -1241,7 +1242,11 @@
                 {:bthreads {:env (make-env-starting-twice)
                             :parent (make-respawner (constantly shared))}
                  :safety-bthreads {:safety (make-woken-by-a-wake-event-safety)}})]
-    (is (= #{reused-bthread-instance} (violation-types result)))))
+    (is (= #{reused-bthread-instance} (violation-types result)))
+    (is (= {:bthread-name ::child :parent :parent}
+           (-> result :safety-violations first :event
+               (select-keys [:bthread-name :parent])))
+        "A parent that keeps a bid is named")))
 
 (deftest respawning-new-instances-passes
   (is (nil? (check/check

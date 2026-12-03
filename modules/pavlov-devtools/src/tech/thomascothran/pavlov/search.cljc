@@ -5,7 +5,9 @@
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.bprogram.state :as state]
             [tech.thomascothran.pavlov.bid.proto :as bid]
-            [tech.thomascothran.pavlov.search.interner :as interner])
+            [tech.thomascothran.pavlov.bprogram.notification :as notification]
+            [tech.thomascothran.pavlov.search.interner :as interner]
+            [tech.thomascothran.pavlov.search.spawn :as spawn])
   #?(:clj (:import [clojure.lang PersistentQueue])))
 
 ;; helper functions
@@ -132,11 +134,12 @@
 
 (defn- wrapped->state-key
   [wrapped]
-  (let [saved-states (get wrapped :saved-bthread-states)
-        bthread->bid (-> (get-in wrapped [:bprogram/state :bthread->bid])
+  (let [bp-state (get wrapped :bprogram/state)
+        saved-states (get wrapped :saved-bthread-states)
+        bthread->bid (-> (get bp-state :bthread->bid)
                          bids->state-key-bids)
-        last-event-terminal (get-in wrapped [:bprogram/state :last-event :terminal])]
-    [last-event-terminal saved-states bthread->bid]))
+        last-event-terminal (get-in bp-state [:last-event :terminal])]
+    [last-event-terminal saved-states bthread->bid (spawn/error bp-state)]))
 
 (defn- intern-identifier!
   [interner-state wrapped]
@@ -150,8 +153,11 @@
 
   Templates cache the event and next scheduler snapshot, but not the caller's
   path, so the same semantic state can be revisited from multiple paths without
-  corrupting navigation history."
-  [interner-state wrapped]
+  corrupting navigation history.
+
+  A step that reuses a bthread instance leads to a state marked with the
+  error; see `tech.thomascothran.pavlov.search.spawn`."
+  [interner-state registry wrapped]
   (let [saved-bthread-states (:saved-bthread-states wrapped)
         state (:bprogram/state wrapped)
         bthread->bid (get state :bthread->bid)
@@ -160,7 +166,11 @@
                                                bthread->bid)]
     (mapv (fn [event]
             (restore-bthread-states state saved-bthread-states)
-            (let [next-state (state/step state event)
+            (let [notified (notification/bthreads-to-notify state event)
+                  next-state (state/step state event)
+                  next-state (spawn/mark next-state
+                                         (spawn/step-error! registry state
+                                                            notified next-state))
                   next-saved-bthread-states (save-bthread-states next-state)]
               {:event event
                :next-state next-state
@@ -191,7 +201,11 @@
   "Create a StateNavigator for the behavioral program."
   [all-bthreads]
   ;; Initialize the state first, which advances bthreads
-  (let [initial-state (state/init all-bthreads)
+  (let [registry (spawn/make-registry)
+        initial-state (state/init all-bthreads)
+        initial-state (spawn/mark initial-state
+                                  (spawn/init-error! registry all-bthreads
+                                                     initial-state))
         ;; Save bthread states AFTER init has advanced them
         saved-initial-states (save-bthread-states initial-state)
         interner-state (volatile! (interner/make))
@@ -209,13 +223,26 @@
          ::identifier initial-identifier})
 
       (succ [this wrapped]
-        (if (event/terminal? (get-in wrapped [:bprogram/state :last-event]))
+        (cond
+          (spawn/error (:bprogram/state wrapped))
+          (let [[e next-state] (spawn/error-successor (:bprogram/state wrapped))
+                next-wrapped {:bprogram/state next-state
+                              :path (conj (:path wrapped) e)
+                              :saved-bthread-states (:saved-bthread-states wrapped)}]
+            [{:state (assoc next-wrapped ::identifier
+                            (intern-identifier! interner-state next-wrapped))
+              :event e}])
+
+          (event/terminal? (get-in wrapped [:bprogram/state :last-event]))
           []
+
+          :else
           (let [path (:path wrapped)
                 sid (identifier this wrapped)
                 successor-templates (or (get @successor-cache sid)
                                         (let [templates (compute-successor-templates
                                                          interner-state
+                                                         registry
                                                          wrapped)]
                                           (swap! successor-cache assoc sid templates)
                                           templates))]
