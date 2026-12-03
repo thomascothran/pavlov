@@ -65,7 +65,8 @@
             [tech.thomascothran.pavlov.bprogram.state :as state]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.event :as event]
-            [tech.thomascothran.pavlov.event.selection :as selection])
+            [tech.thomascothran.pavlov.event.selection :as selection]
+            [tech.thomascothran.pavlov.search.spawn :as spawn])
   #?(:clj (:import [clojure.lang PersistentQueue])))
 
 ;; ---------------------------------------------------------------------------
@@ -115,11 +116,12 @@
 
 (defn- state-key
   "Identity of an explored state: whether it was entered by a terminal event,
-  the bthread snapshots, and the current bids."
+  the bthread snapshots, the current bids, and any reused-instance error."
   [bp-state saved]
   [(get (:last-event bp-state) :terminal)
    saved
-   (state-key-bids (:bthread->bid bp-state))])
+   (state-key-bids (:bthread->bid bp-state))
+   (spawn/error bp-state)])
 
 (defn- ->node-value
   "Node payload. Excludes path-dependent and non-serializable fields such as
@@ -140,10 +142,20 @@
   Stepping only notifies the bthreads woken by the event, so between events
   only those bthreads are restored, and the next snapshot only re-reads them.
   A step that spawns or retires bthreads falls back to a full restore and a
-  full snapshot."
-  [bp-state saved]
-  (if (event/terminal? (:last-event bp-state))
+  full snapshot.
+
+  A step that reuses a bthread instance leads to a state marked with the
+  error; see `tech.thomascothran.pavlov.search.spawn`."
+  [registry bp-state saved]
+  (cond
+    (spawn/error bp-state)
+    (let [[e next-bp-state] (spawn/error-successor bp-state)]
+      [[e next-bp-state saved]])
+
+    (event/terminal? (:last-event bp-state))
     []
+
+    :else
     (let [name->bthread (:name->bthread bp-state)
           events (selection/prioritized-events (:bthreads-by-priority bp-state)
                                                (:bthread->bid bp-state)
@@ -159,6 +171,9 @@
                     (some? dirty) (restore-bthread-states! name->bthread saved dirty))
                 woken (notification/bthreads-to-notify bp-state e)
                 next-bp-state (state/step bp-state e)
+                next-bp-state (spawn/mark next-bp-state
+                                          (spawn/step-error! registry bp-state
+                                                             woken next-bp-state))
                 [next-saved dirty]
                 (if (identical? name->bthread (:name->bthread next-bp-state))
                   [(reduce (fn [m bthread-name]
@@ -210,7 +225,10 @@
    ;; Node ids are dense and assigned in discovery order. A node's payload is
    ;; rewritten each time the node is reached, so the last path to reach it
    ;; wins (states that differ only in `:bthreads` share a node).
-   (let [root-state (state/init bthreads)
+   (let [registry (spawn/make-registry)
+         root-state (state/init bthreads)
+         root-state (spawn/mark root-state
+                                (spawn/init-error! registry bthreads root-state))
          root-saved (save-bthread-states (:name->bthread root-state))
          !ids (volatile! (transient {}))
          id-of (fn [k] (get @!ids k))
@@ -235,7 +253,7 @@
            (result nodes edges true)
            (let [nodes (assoc! nodes id (->node-value bp-state saved))
                  queue (pop queue)
-                 succs (successors bp-state saved)]
+                 succs (successors registry bp-state saved)]
              (if (over-limit? nodes)
                ;; This node reached the limit, so it is not expanded. The
                ;; result is truncated if anything is left unexplored.

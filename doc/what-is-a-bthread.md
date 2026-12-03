@@ -12,6 +12,8 @@ This document describes how to create an individual bthread and explore its beha
 
 Bthreads are stateful. Therefore, you should not `def` a bthread at the top level of a namespace. Instead, define a function that returns a new instance of the bthread each time it is called.
 
+This matters most when spawning: a bthread given in `:bthreads` must be a new instance each time it is spawned. A reused instance does not start over; it carries on from where it was. See [Spawning bthreads](#spawning-bthreads).
+
 ## Lifecycle and bids
 
 A bthread is always invoked through `tech.thomascothran.pavlov.bthread/notify!`. You will never call `notify!` directly in your application code. Instead, you will create a behavioral program, and it will handle calling `notify!` on each bthread as events are dispatched. See, for example, `tech.thomascothran.pavlov.bprogram.ephemeral/execute!`.
@@ -74,19 +76,32 @@ If a bthread requests an event but should also react when some other event of th
  :wait-on #{:order/placed}}
 ```
 
+### Spawning bthreads
+
 Spawned bthreads are initialized by being notified with a `nil` event. If they are spawned during startup they can observe the first event; if they are spawned in response to an event they will only observe subsequent events.
+
+A bthread given in `:bthreads` must be a new instance each time it is spawned. Build it in a function step, not in a literal step or a `def`:
 
 ```clojure
 (require '[tech.thomascothran.pavlov.bthread :as b])
 
+(defn make-child
+  []
+  (b/scenario [{:wait-on #{:start}}
+               {:request #{{:type :done
+                            :terminal true}}}]))
+
 (defn make-parent
   []
   (b/scenario
-   [{:request #{:start}
-     :bthreads {:child (b/scenario [{:wait-on #{:start}}
-                                    {:request #{{:type :done
-                                                 :terminal true}}}])}}]))
+   [(fn [_]
+      {:bid {:request #{:start}
+             :bthreads {:child (make-child)}}})]))
 ```
+
+A literal step such as `{:bthreads {:child (make-child)}}` calls `make-child` once, when the scenario is built, and hands over that same instance every time the step runs. The step can run more than once: in a loop, when the parent spawns again, or when the model checker explores a second path to it. A reused instance does not start over. It carries on from where it was, and may run a later step with a `nil` event.
+
+Running a program does not check for this, but the model checker does. It reports a spawned instance that was spawned before, on any explored path, or that is spawned under two names at once, as a safety violation: a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with `:bthread-name`, `:parent` (when known), a `:message` and `:invariant-violated true`, and the path that led to it. Plain map bthreads keep no state, so the same map may be spawned any number of times.
 
 The behavioral program collects the bids from every active bthread, filters out any events that are currently blocked, and then selects the highest-priority unblocked event.
 

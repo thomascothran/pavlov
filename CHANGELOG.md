@@ -51,6 +51,36 @@ with `submit-event!` that are still waiting in the input queue. Asynchronous
 replies, such as IO results sent through `on-complete!`, still arrive through
 `submit-event!`. Use `:terminate-on-deadlock false` to wait for them.
 
+### Model checker: reused bthread instances are safety violations
+
+A bthread given in `:bthreads` must be a new instance each time it is
+spawned. Spawning does not reset a bthread, so a reused instance carries on
+from where it was: it can run a later step with a `nil` event (for example
+`{:type :child-woke :by nil}`). This typically comes from spawning in a
+literal step, `{:bthreads {:child (make-child)}}`, which evaluates
+`(make-child)` once, when the parent is built.
+
+The model checker was especially affected. It restores bthreads by name, but
+cannot rewind a child that was not registered yet, so a second path to a
+literal spawn handed over an instance that had already run, and the checker
+reported false violations that looked like logic bugs.
+
+Now the explorers (`check/check`, `graph/->lts`, and `search/make-navigator`)
+track every bthread instance they spawn, on any path. A spawn of an instance
+seen before, or of one instance under two names at once, leads to a terminal
+`:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with
+`:bthread-name`, `:parent` (when known), a `:message` and
+`:invariant-violated true`. `check/check` reports it as a safety violation,
+with the path to the spawn. Plain map bthreads keep no state and may be
+spawned any number of times.
+
+Running a program is unchanged: `execute!` and `make-program!` do not check
+spawns. A model check that passed before can now report this violation.
+
+To fix a reported reuse, spawn from a function step:
+`(fn [_] {:bid {:bthreads {:child (make-child)}}})`. Docs and examples that
+spawned from literal steps now do so.
+
 ## 5.0
 
 ### Breaking change: a request is satisfied only by an equal event
