@@ -558,3 +558,55 @@
                  {:block-terminate {:block #{:pavlov/terminate}}})]
     (is (= {:type :pavlov/terminate :terminal true}
            (deref (bp/stop! program) 1000 :timeout)))))
+
+;; ---------------------------------------------------------------------------
+;; Spawned bthreads must be new instances
+
+(defn- make-woken-child
+  []
+  (b/scenario [{:wait-on #{:go}}
+               (fn [{:keys [event]}]
+                 {:bid {:request #{{:type :child-woke
+                                    :by (event/type event)}}}})]))
+
+(defn- make-respawner
+  "Spawns `::child` each time `:start` happens, from `make-child`."
+  [make-child]
+  (b/scenario [{:wait-on #{:start}}
+               (fn [_]
+                 {:bid {:wait-on #{:start}
+                        :bthreads {::child (make-child)}}
+                  :next-step :current})]))
+
+(defn- run-respawner
+  [make-child]
+  (let [!events (atom [])
+        result @(bpe/execute!
+                 [[:env (b/scenario [{:request #{:start}}
+                                     {:request #{:start}}
+                                     {:request #{:go}}
+                                     {:wait-on #{:child-woke}}
+                                     {:request #{{:type :done :terminal true}}}])]
+                  [:parent (make-respawner make-child)]]
+                 {:subscribers {:log (fn [e _] (swap! !events conj e))}
+                  :kill-after 2000})]
+    {:result result
+     :events (mapv #(if (map? %) (select-keys % [:type :by]) %) @!events)}))
+
+(deftest execute-stops-when-a-spawned-instance-is-reused
+  (let [shared (make-woken-child)
+        {:keys [result events]} (run-respawner (constantly shared))]
+    (is (= :tech.thomascothran.pavlov.bthread/reused-bthread-instance
+           (event/type result)))
+    (is (= {:bthread-name ::child :parent :parent
+            :invariant-violated true :terminal true}
+           (select-keys result [:bthread-name :parent
+                                :invariant-violated :terminal])))
+    (is (not-any? #(= :child-woke (event/type %)) events)
+        "The reused child never runs its next step with a nil event")))
+
+(deftest execute-spawns-new-instances-from-a-function-step
+  (let [{:keys [result events]} (run-respawner make-woken-child)]
+    (is (= :done (event/type result)))
+    (is (= [:start :start :go {:type :child-woke :by :go}]
+           (pop events)))))

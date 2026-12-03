@@ -1145,3 +1145,163 @@
                                                (rest (cancellable-work-steps))
                                                {:until #{:cancel}})}}})]
                          {:until #{:cancel}})})))))
+
+;; ---------------------------------------------------------------------------
+;; Spawned bthreads must be new instances
+;;
+;; A child bthread held in a parent's literal step is one instance. When the
+;; checker explores a second path to that step, the parent hands over the
+;; instance that already ran on the first path. Pavlov reports this as a
+;; `::b/reused-bthread-instance` safety violation.
+
+(def ^:private reused-bthread-instance
+  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+
+(def ^:private child-wakes #{:go :other})
+
+(defn- make-woken-child
+  []
+  (b/scenario
+   [{:wait-on child-wakes}
+    (fn [{:keys [event]}]
+      {:bid {:request #{{:type :child-woke :by (e/type event)}}}})]))
+
+(defn- make-woken-by-a-wake-event-safety
+  []
+  (b/scenario
+   [{:wait-on #{:child-woke}}
+    (fn [{:keys [event]}]
+      {:bid (if (contains? child-wakes (:by event))
+              {:wait-on #{:child-woke}}
+              {:request #{{:type :bad-wake :by (:by event)
+                           :invariant-violated true :terminal true}}})
+       :next-step :current})]))
+
+(defn- make-parent-with-literal-spawn
+  []
+  (b/scenario [{:wait-on #{:start}}
+               {:bthreads {::child (make-woken-child)}}]))
+
+(defn- make-parent-with-function-spawn
+  []
+  (b/scenario [{:wait-on #{:start}}
+               (fn [_] {:bid {:bthreads {::child (make-woken-child)}}})]))
+
+(defn- make-env-branching-before-spawn
+  []
+  (b/scenario
+   [{:request #{:a :b}}
+    (fn [{:keys [event]}] {:bid {:request #{:start}} :state (e/type event)})
+    {:request #{:go :other}}
+    {:wait-on #{:child-woke}}
+    {:request #{{:type :done :terminal true}}}]))
+
+(defn- make-respawner
+  [make-child]
+  (b/scenario
+   [{:wait-on #{:start}}
+    (fn [_]
+      {:bid {:wait-on #{:start}
+             :bthreads {::child (make-child)}}
+       :next-step :current})]))
+
+(defn- make-env-starting-twice
+  []
+  (b/scenario [{:request #{:start}}
+               {:request #{:start}}
+               {:request #{:go}}
+               {:wait-on #{:child-woke}}
+               {:request #{{:type :done :terminal true}}}]))
+
+(defn- violation-types
+  [result]
+  (into #{} (map (comp e/type :event)) (:safety-violations result)))
+
+(deftest literal-spawn-reached-by-two-paths-is-a-reused-instance
+  (let [result (check/check
+                {:bthreads {:env (make-env-branching-before-spawn)
+                            :parent (make-parent-with-literal-spawn)}
+                 :safety-bthreads {:safety (make-woken-by-a-wake-event-safety)}})
+        violation (first (:safety-violations result))]
+    (is (= #{reused-bthread-instance} (violation-types result))
+        "The checker reports the reuse, not a child woken by a nil event")
+    (is (= {:bthread-name ::child :parent :parent}
+           (select-keys (:event violation) [:bthread-name :parent])))))
+
+(deftest function-spawn-reached-by-two-paths-passes
+  (is (nil? (check/check
+             {:bthreads {:env (make-env-branching-before-spawn)
+                         :parent (make-parent-with-function-spawn)}
+              :safety-bthreads {:safety (make-woken-by-a-wake-event-safety)}}))))
+
+(deftest respawning-one-instance-is-a-reused-instance
+  (let [shared (make-woken-child)
+        result (check/check
+                {:bthreads {:env (make-env-starting-twice)
+                            :parent (make-respawner (constantly shared))}
+                 :safety-bthreads {:safety (make-woken-by-a-wake-event-safety)}})]
+    (is (= #{reused-bthread-instance} (violation-types result)))))
+
+(deftest respawning-new-instances-passes
+  (is (nil? (check/check
+             {:bthreads {:env (make-env-starting-twice)
+                         :parent (make-respawner make-woken-child)}
+              :safety-bthreads {:safety (make-woken-by-a-wake-event-safety)}}))))
+
+;; Shape from an application: a job resumes, waits for an ending event, then
+;; spawns a looping `requests` child that turns its waking event into a job.
+
+(def ^:private job-ends #{:question :answered})
+
+(defn- make-requests
+  []
+  (b/scenario
+   [{:wait-on #{:msg :ready}}
+    (fn [{:keys [event]}]
+      {:bid {:request #{{:type :started
+                         :job ({:msg :job/message :ready :job/ready}
+                               (e/type event))}}}})
+    (fn [_] {:bid {:wait-on job-ends} :next-step :first})]))
+
+(defn- make-resume
+  [spawn-step]
+  (b/scenario [{:request #{{:type :started :job :continue}}}
+               {:wait-on job-ends}
+               spawn-step]))
+
+(defn- make-job-env
+  []
+  (b/scenario
+   [{:wait-on #{:started}}
+    {:request job-ends}
+    {:request #{:msg :ready}}
+    {:wait-on #{:started}}
+    {:request job-ends}
+    {:request #{{:type :done :terminal true}}}]))
+
+(defn- make-started-has-a-job-safety
+  []
+  (b/scenario
+   [{:wait-on #{:started}}
+    (fn [{:keys [event]}]
+      {:bid (if (some? (:job event))
+              {:wait-on #{:started}}
+              {:request #{{:type :bad-started
+                           :invariant-violated true :terminal true}}})
+       :next-step :current})]))
+
+(deftest literal-spawn-of-a-looping-child-is-a-reused-instance
+  (let [result (check/check
+                {:bthreads {:env (make-job-env)
+                            :resume (make-resume
+                                     {:bthreads {::requests (make-requests)}})}
+                 :safety-bthreads {:safety (make-started-has-a-job-safety)}})]
+    (is (= #{reused-bthread-instance} (violation-types result)))))
+
+(deftest function-spawn-of-a-looping-child-passes
+  (is (nil? (check/check
+             {:bthreads {:env (make-job-env)
+                         :resume (make-resume
+                                  (fn [_]
+                                    {:bid {:bthreads {::requests (make-requests)}}}))}
+              :safety-bthreads {:safety (make-started-has-a-job-safety)}}))))

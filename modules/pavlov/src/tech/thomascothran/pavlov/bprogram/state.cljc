@@ -1,5 +1,6 @@
 (ns tech.thomascothran.pavlov.bprogram.state
   (:require [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bthread.proto :as bthread]
             [tech.thomascothran.pavlov.event :as event]
             [tech.thomascothran.pavlov.event.selection
              :as event-selection]
@@ -201,15 +202,81 @@
                     retired-bthread-names)))
       state)))
 
+(def ^:private reused-bthread-instance
+  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+
+(defn- stateless-bthread?
+  "A plain map is its own bid and its own state, so it keeps no state of its
+  own and the same map may be spawned any number of times.
+
+  Compares by identity rather than with `map?`, because on squint every
+  object, including a `reify`, is a map."
+  [bthread]
+  (or (nil? bthread)
+      (identical? bthread (bthread/state bthread))))
+
+(defn- reused-bthread-error
+  "A bthread that requests the terminal error event for reusing an instance."
+  [child-name parent-name]
+  {:request
+   #{{:type reused-bthread-instance
+      :bthread-name child-name
+      :parent parent-name
+      :message (str "Bthread " (pr-str child-name)
+                    ", spawned by " (pr-str parent-name)
+                    ", is an instance that has already been used. "
+                    "A bthread in :bthreads must be a new instance each time "
+                    "it is spawned, because a reused instance carries on from "
+                    "where it was. Create it in a function step, e.g. "
+                    "(fn [_] {:bid {:bthreads {" (pr-str child-name)
+                    " (make-child)}}}), not in a literal step or a def.")
+      :invariant-violated true
+      :terminal true}}})
+
+(defn- replace-reused-bthreads
+  "Replace each spawned bthread that is not a new instance with a bthread that
+  requests a terminal `reused-bthread-instance` error event.
+
+  A new instance has nil state until it is first notified. A spawned instance
+  that already has state, or that appears twice in the same spawn, would carry
+  on from where it was instead of starting at its first bid."
+  [spawned-bthreads parent->child-bthreads]
+  (let [seen #?(:clj (java.util.IdentityHashMap.)
+                :default (js/Map.))
+        seen! (fn [bthread]
+                #?(:clj (some? (.put ^java.util.IdentityHashMap seen bthread true))
+                   :default (if (.has seen bthread)
+                              true
+                              (do (.set seen bthread true) false))))
+        parent-of (fn [child-name]
+                    (some (fn [[parent-name child-names]]
+                            (when (contains? child-names child-name)
+                              parent-name))
+                          parent->child-bthreads))]
+    (reduce (fn [spawned [child-name child]]
+              (if (or (stateless-bthread? child)
+                      (and (nil? (bthread/state child))
+                           (not (seen! child))))
+                spawned
+                (assoc spawned child-name
+                       (reused-bthread-error child-name
+                                             (parent-of child-name)))))
+            spawned-bthreads
+            spawned-bthreads)))
+
 (defn- initialize-spawned-bthreads
   "Retire old instances and recursively initialize their spawned replacements.
 
   Compute child priorities while parent anchors still exist, then remove old
   lifecycle entries before registering children. Retirement applies only to the
-  notification pass that produced it, never to a replacement in a later pass."
+  notification pass that produced it, never to a replacement in a later pass.
+
+  A spawned bthread must be a new instance; see `replace-reused-bthreads`."
   [state spawned-bthreads parent->child-bthreads retired-bthread-names]
   (if (seq spawned-bthreads)
-    (let [notification-results (notification/notify-bthreads!
+    (let [spawned-bthreads (replace-reused-bthreads spawned-bthreads
+                                                    parent->child-bthreads)
+          notification-results (notification/notify-bthreads!
                                 {:name->bthread spawned-bthreads})
           next-spawned-bthreads
           (notification-spawned-name->bthread notification-results)

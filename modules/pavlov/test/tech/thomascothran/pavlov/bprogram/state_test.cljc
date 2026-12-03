@@ -485,3 +485,120 @@
       (is (= :new-work (:next-event next-state)))
       (is (= [:worker :other] (:bthreads-by-priority next-state)))
       (is (identical? replacement (get-in next-state [:name->bthread :worker]))))))
+
+;; ---------------------------------------------------------------------------
+;; Spawned bthreads must be new instances
+
+(def ^:private reused-bthread-instance
+  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+
+(defn- make-waiting-child
+  []
+  (b/scenario [{:wait-on #{:go}}
+               {:request #{:child-woke}}]))
+
+(defn- reused-bthread-error
+  [state]
+  (let [event (:next-event state)]
+    (when (= reused-bthread-instance (event/type event))
+      (select-keys event [:type :bthread-name :parent
+                          :invariant-violated :terminal]))))
+
+(deftest respawning-an-instance-that-has-run-requests-an-error
+  (let [shared (make-waiting-child)
+        respawner (b/scenario [{:wait-on #{:start}}
+                               (fn [_]
+                                 {:bid {:wait-on #{:start}
+                                        :bthreads {:child shared}}
+                                  :next-step :current})])
+        state (s/init [[:parent respawner]])
+        first-spawn (s/step state :start)
+        second-spawn (s/step first-spawn :start)]
+    (is (nil? (reused-bthread-error first-spawn))
+        "The first spawn of a new instance is fine")
+    (is (= {:type reused-bthread-instance
+            :bthread-name :child
+            :parent :parent
+            :invariant-violated true
+            :terminal true}
+           (reused-bthread-error second-spawn)))
+    (is (re-find #"new instance each time it is spawned"
+                 (:message (:next-event second-spawn))))
+    (is (= {:cursor 1 :scenario-state nil} (b/state shared))
+        "The reused instance is not notified again")))
+
+(deftest spawning-a-running-bthread-requests-an-error
+  (let [worker (make-waiting-child)
+        state (s/init [[:worker worker]
+                       [:parent (b/scenario [{:request #{:start}}
+                                             (fn [_]
+                                               {:bid {:bthreads {:copy worker}}})])]])]
+    (is (= :copy (:bthread-name (reused-bthread-error (s/step state :start)))))))
+
+(deftest spawning-one-instance-under-two-names-requests-an-error
+  (let [shared (make-waiting-child)
+        parent (b/scenario [(fn [_]
+                              {:bid {:bthreads {:a shared :b shared}}})])
+        state (s/init [[:parent parent]])
+        error (reused-bthread-error state)]
+    (is (= :parent (:parent error)))
+    (is (contains? #{:a :b} (:bthread-name error)))))
+
+(deftest new-instances-can-be-spawned-repeatedly
+  (let [respawner (b/scenario [{:wait-on #{:start}}
+                               (fn [_]
+                                 {:bid {:wait-on #{:start}
+                                        :bthreads {:child (make-waiting-child)}}
+                                  :next-step :current})])
+        states (->> (s/init [[:parent respawner]])
+                    (iterate #(s/step % :start))
+                    (take 4))]
+    (is (every? nil? (map reused-bthread-error states)))
+    (is (= {:wait-on #{:go}}
+           (get-in (last states) [:bthread->bid :child])))))
+
+(deftest plain-map-bthreads-can-be-spawned-repeatedly
+  (let [child {:wait-on #{:go}}
+        respawner (b/scenario [{:wait-on #{:start}}
+                               (fn [_]
+                                 {:bid {:wait-on #{:start}
+                                        :bthreads {:child child :twin child}}
+                                  :next-step :current})])
+        states (->> (s/init [[:parent respawner]])
+                    (iterate #(s/step % :start))
+                    (take 4))]
+    (is (every? nil? (map reused-bthread-error states)))
+    (is (= child (get-in (last states) [:bthread->bid :twin])))))
+
+(deftest every-constructor-can-be-spawned-new
+  (let [constructors
+        ;; `b/thread` expands to `b/step`, so `:step` covers it.
+        {:step #(b/step (fn [_ _] [1 {:wait-on #{:go}}]))
+         :bids #(b/bids [{:wait-on #{:go}}])
+         :scenario #(b/scenario [{:wait-on #{:go}}])
+         :repeat #(b/repeat {:wait-on #{:go}})
+         :repeat-n #(b/repeat 2 {:wait-on #{:go}})
+         :after-all #(b/after-all #{:go} (constantly nil))
+         :request-each #(b/request-each #{:go})
+         :on #_{:clj-kondo/ignore [:deprecated-var]}
+         #(b/on :go (constantly nil))
+         :on-any #_{:clj-kondo/ignore [:deprecated-var]}
+         #(b/on-any #{:go} (constantly nil))
+         :round-robin #_{:clj-kondo/ignore [:deprecated-var]}
+         #(b/round-robin [(b/repeat {:wait-on #{:go}})])
+         :map (constantly {:wait-on #{:go}})}]
+    (doseq [[constructor make-child] constructors]
+      (let [respawner (b/scenario [(fn [_]
+                                     {:bid {:wait-on #{:start}
+                                            :bthreads {:child (make-child)}}
+                                      :next-step :current})])
+            states (->> (s/init [[:parent respawner]])
+                        (iterate #(s/step % :start))
+                        (take 3))]
+        (is (every? nil? (map reused-bthread-error states))
+            (str constructor " is a new instance when spawned"))
+        (is (= #{:go} (into #{}
+                            (map event/type)
+                            (concat (bid/request (get-in (last states) [:bthread->bid :child]))
+                                    (bid/wait-on (get-in (last states) [:bthread->bid :child])))))
+            (str constructor " runs as a child"))))))
