@@ -90,8 +90,12 @@
         rev (reverse-adjacency out)
         terminal-edges (filterv :terminal? edges)
         terminal-targets (into #{} (map :to) terminal-edges)
-        clean-finish-edges (filterv #(not (hot-node? nodes (:to %))) terminal-edges)
-        hot-finish-edges (filterv #(hot-node? nodes (:to %)) terminal-edges)
+        clean-finish-edges (filterv #(and (not (:violation? %))
+                                          (not (hot-node? nodes (:to %))))
+                                    terminal-edges)
+        hot-finish-edges (filterv #(and (not (:violation? %))
+                                        (hot-node? nodes (:to %)))
+                                  terminal-edges)
         violation-edges (filterv :violation? edges)
         leaf-nodes (into #{}
                          (filter (fn [id]

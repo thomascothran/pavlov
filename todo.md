@@ -2,77 +2,62 @@
 
 Goal: make behavioral programs intuitive, exploratory, and legible for product owners and developers who do not read Clojure or use a REPL.
 
-Items are ordered chronologically so that:
-1. Early items deliver the **80/20 high-impact payoff** using data `graph/->lts` already produces.
-2. Shared foundations (reverse-reachability, trace-to-LSC, commuting-diamond folding) are built once and reused by later items.
+---
+
+## Completed — Phase 1 (`pavlov-explorer` Core 80/20)
+
+- **[x] 1. Held-Back Requests (`explorer.position`, `explorer.page`):** Always-visible **What is being held back** panel showing active requests that are blocked (with each blocker's `:wait-on` / `:request`, or *"waiting for nothing"* on permanent holds) or priority-deferred (via the representation-independent 3-way partition `active requests = choices ⊔ blocked ⊔ deferred`).
+- **[x] 2. Open Promises / Hot-State Liveness (`explorer.program`, `explorer.position`, `explorer.page`):** Always-visible **Open promises** panel for `{:hot true}` bids, a `hot` badge in the Bthreads drawer, and red liveness banners for premature finishes, stopping/getting stuck while hot, and uninterrupted hot revisit loops.
+- **[x] 3. "Jump to" Wayfinding & Opt-In Outcome Radar (`explorer.wayfinding`):** Precomputed reverse-reachability and shortest-path index powering the **`Jump to`** modal (one-click shortest trace to findings, clean endings, or any event type from the current position or start) and opt-in **`Radar`** (`?radar=1`) outcome lookahead badges on choices.
+- **[x] 4. Interactive "What-If" Rule Muting (`explorer.whatif`):** URL-driven `?mute=...` switches in the Bthreads drawer with a bounded variant cache and a **What-If mode** banner comparing the muted run against baseline (new findings with jump links, gained/lost endings and events, genuinely resolved findings, and **not checked** findings when a reporting bthread is muted).
 
 ---
 
-## Phase 1 — Core 80/20 in `pavlov-explorer` (Immediate BP Intuition & Navigation)
+## Phase 2 — Code-Generated Live Sequence Chart (`mermaid-lsc`) Gallery
 
-### 1. See What Is Being Held Back (Blocked & Priority-Deferred Requests)
-- **[x] 1a. Blocked requests (first pass):** Right below **What can happen next** in Explorer, always show a **What is being held back** panel (with an empty state when nothing is held back). List every active request whose event type is currently blocked, who requested it, every bthread blocking it, and what each blocker is waiting for (or requesting, or *"waiting for nothing"* on a permanent hold).
-- **[x] 1b. Priority-deferred requests (second pass):** Derived via the representation-independent 3-way partition (`active requests = choices ⊔ blocked ⊔ deferred`), so it works without coupling Explorer to how Pavlov encodes priority (ordered vectors today, or numeric default-`0` priorities in the future). Surfaces unblocked requests that did not win selection alongside the higher-priority bthreads or same-bthread requests ahead of them.
-- **Why first:** Zero new graph algorithms or external dependencies (`:requests`, `:blocks`, `:waits`, and `:bthreads-by-priority` already exist in `graph/->lts`). Immediately makes BP's defining mechanic—negative causality—visceral and explains deadlocks without opening Clojure code.
+Rather than embedding a single-trace chart inside Explorer, Phase 2 generates a **standalone gallery of Live Sequence Charts directly from a group of business-logic bthreads** (in `modules/pavlov-devtools`, e.g. `tech.thomascothran.pavlov.viz.lsc`, sibling to `viz.cytoscape-html`).
 
-### 2. [x] Show Open Promises (Hot-State Liveness)
-- **What:** Surface active `{:hot true}` bids on the current position in an always-visible **Open promises** panel (with a `hot` badge in the Bthreads drawer), and upgrade position banners to catch all three hot-state liveness failures (premature finish, stopping/getting stuck while hot, and uninterrupted hot revisit loops). Also added a post-payment `:hot true` shipping obligation to `Order fulfilment` in `demo.clj`.
-- **Why here:** Tiny delta right alongside Item 1; `->lts` already tracks `:hot` and `:bthread->bid`. Completes the local picture of "what can happen, what is held back, and what is owed."
+Why separate from Explorer and model checking:
+- **Explorer** is an interactive simulator for stepping through one run at a time; **model checking** exhaustively verifies every interleaving across environment and safety harnesses.
+- **The LSC Gallery** is a *product-readable specification & review artifact* generated from code (such as `demo.bank.domain/make-bthreads-v1`) that can be written to a static HTML or Markdown file, attached to a PR, or shared in Slack/docs without a running JVM.
 
-### 3. [x] "Take Me To..." Wayfinding & Opt-In Outcome Radar
-- **What:** Added `explorer.wayfinding` with a precomputed reverse-reachability + root shortest-path index in `explorer.program`:
-  - **Jump to (`Jump to` topbar button + modal with live filter):** jump straight to the shortest trace for any finding (rule violation, unfulfilled promise, hot loop, or stuck state), clean ending, or reachable event type — extending the current trace (`+K steps from here`) when reachable ahead and falling back to `from start` otherwise, without falsely flagging truncated frontiers.
-  - **Outcome Radar (`Radar` topbar toggle, `?radar=1`, off by default):** badges each choice with reachable outcomes (`can finish`, `can violate rule`, `can break promise`, `can get stuck`, `no path to finish`, `reaches exploration limit`).
-- **Why here:** Turns Explorer from blind manual clicking into goal-directed exploration before we add sequence diagrams and sandboxes.
+### 5. [ ] Business Bthreads → LSC Scenario Gallery (`viz.lsc`)
+- **What:** Take a group of business-logic bthreads (without requiring `:environment-bthreads` or `:safety-bthreads`) and generate a gallery of `lsc-alpha existential` scenario cards showing how the rules interact across distinct business stories:
+  1. **Super-step quiescence:** Whenever internal business bthreads have unblocked requests, run those internal reactions to completion before `env` supplies the next external event—eliminating noisy mid-reaction interleavings.
+  2. **Zero-config `env` synthesis (+ optional `:inputs` & `:exclusive` hints):** At quiescent states, drive active `:wait-on` event types from `env` (at most once per path by default so persistent listeners terminate), with optional `:inputs` (sample payloads when rules branch on event data) and `:exclusive` sets (such as `[#{:cip-verified :cip-failed} #{:ofac-clear :ofac-hit}]`) so mutually exclusive external outcomes never mix in one story.
+  3. **Partial-order story folding:** Group explored runs by their per-lifeline causal footprint (`{bthread -> local-events}`), collapsing `N!` concurrent orderings (e.g., `CIP` before `OFAC` vs. `OFAC` before `CIP`) into **one Existential LSC card** per distinct business story, annotated with how many orderings it folds.
+  4. **LSC translation & outputs:**
+     - Active participating bthreads become `participant` lifelines; external triggers and sinks use `env`; multi-listener broadcasts use `simultaneous`; hot bids and end-of-story blocked requests appear as LSC temperatures/conditions/notes.
+     - Expose pure data (`bthreads->charts`), a self-contained browser gallery (`bthreads->html` rendering SVGs via `mermaid-lsc` with **Copy LSC**, **Download SVG**, and `#z=` **Open in LSC Playground** links), and Markdown output (`bthreads->markdown`).
+- **Why here:** Gives product owners an immediate, whole-feature visual overview from just the business bthreads—often surfacing emergent gaps (like unscreened account funding) visually even before formal safety bthreads are written.
 
-### 4. [x] Interactive "What-If" Rule Muting (Counterfactual Sandbox)
-- **What:** Added `?mute=...` URL-driven counterfactual muting for any configured bthread (`rule`, `environment`, or `safety check`) with Mute/Unmute switches in the Bthreads drawer, a bounded per-program variant cache (cleared on reload), and a **What-If mode** banner (`explorer.whatif`) summarizing new findings (with jump links), newly unlocked/lost endings and events, genuinely resolved findings, and findings marked **not checked** when their reporting bthread was muted.
-- **Why here:** Reuses Item 1 (seeing unblocked requests move into choices) and Item 3 (jumping directly to new counterexamples when muting a rule breaks an invariant or promise).
+### 6. [ ] Single Bthread → Universal LSC ("Rulebook Tab / Cards")
+- **What:** Extend `viz.lsc` to optionally render individual business or safety bthreads as standalone `lsc-alpha universal` rule cards (`env` ↔ `rule`) alongside the scenario gallery—covering wait-then-request, `b/after-all` (`coregion` prechart), guards/blockers (`visible` watched events), and safety bthreads (forbidden precharts)—via constructor metadata or isolated bthread probing, with honest fallbacks for opaque stateful `b/step` functions.
+- **Why here:** Pairs naturally with Item 5's gallery so a reader can view both *"each rule on its own"* (Universal LSCs) and *"the stories the rules produce together"* (Existential LSCs).
 
----
-
-## Phase 2 — Live Sequence Charts (`mermaid-lsc`) Integration
-
-### 5. [ ] Trace / Witness → Existential LSC ("Scenario Storyboard")
-- **What:** Deterministically translate any single trace (the user's current Explorer trail, or any witness from Item 3 / `model.check/check`) into an `lsc-alpha existential` chart rendered via `mermaid-lsc`:
-  - **Sender:** requesting bthread(s) (or `env` for `:environment` bthreads).
-  - **Receiver(s):** woken waiting bthreads (`simultaneous` when several wake, or `env` when none wake).
-  - **Annotations:** `hot progress` / `cold progress` from Item 2, blocked-request notes from Item 1, and hot `condition <safety>: false` on violations.
-  - **Lifeline grouping:** group by namespace/domain prefix by default, expandable to individual bthreads.
-- **Why here:** Linear traces require no partial-order folding or static code analysis—100% deterministic from LTS transitions—and unlock shareable visual stories for PMs, Slack, and PRDs.
-
-### 6. [ ] Full-Circle "Play-In": Pin an Explorer Trace → Export Executable `.lsc`
-- **What:** From any trace in Explorer, export either:
-  - an **Existential `.lsc`** (*"this scenario must remain possible"*), or
-  - a **Forbidden Universal `.lsc`** (*"this sequence must never happen"*).
-- **Why here:** Directly builds on Item 5's trace-to-LSC generator and closes the loop with `lsc-pavlov`, turning a PM's clicked walkthrough into living docs + an executable `model.check` regression bthread.
+### 7. [ ] Pin / Export a Trace or Gallery Card as an Executable `.lsc`
+- **What:** Export any generated scenario or Explorer trace as either an **Existential `.lsc`** (*"this scenario must remain possible"*) or a **Forbidden Universal `.lsc`** (*"this sequence must never happen"*), formatted so message names match Pavlov event types directly.
+- **Why here:** Closes the loop with `lsc-pavlov`, turning a reviewed chart into both living documentation and an executable `model.check` regression bthread.
 
 ---
 
 ## Phase 3 — Product Views & Team / CI Workflows
 
-### 7. [ ] Side-by-Side Domain Projection ("Live Entity Card")
-- **What:** Let a catalogue entry provide an optional pure projection `(fn [trace-events] view-data)` so Explorer renders a live business entity summary (e.g., an Account Application status card) updating alongside the trace and LSC.
-- **Why here:** Bridges raw domain events to business state for product owners without coupling domain bthreads to UI concerns.
+### 8. [ ] Behavioral PR Diffs (`Gallery / LTS_base` vs. `Gallery / LTS_head`)
+- **What:** CLI / CI helper comparing two versions of a bthread group and emitting a Markdown/HTML summary of newly possible scenarios, newly blocked scenarios (naming the blocking rule), and new/resolved violations—illustrated directly with Item 5's LSC gallery cards.
+- **Why here:** Reuses `viz.lsc` directly so non-Clojure reviewers can see behavioral changes in pull requests.
 
-### 8. [ ] Causal Provenance Slice ("Why Did This Event Happen?")
-- **What:** Clicking a step in the trace or LSC highlights its backward causal chain—who requested it, what earlier event woke that requester, and which earlier step lifted a block that had been holding it back (from Item 1)—dimming unrelated concurrent events.
-- **Why here:** Enhances both the Explorer trail and Item 5's LSC storyboard on longer traces (15+ steps).
+### 9. [ ] Side-by-Side Domain Projection ("Live Entity Card" in Explorer)
+- **What:** Let a catalogue entry in `pavlov-explorer` supply an optional pure projection `(fn [trace-events] view-data)` so Explorer renders a live business entity summary updating alongside the event trail.
+- **Why here:** Bridges raw domain events to domain state during interactive walkthroughs without coupling domain bthreads to UI code.
 
-### 9. [ ] Behavioral PR Diffs (`LTS_base` vs. `LTS_head`)
-- **What:** CLI / CI tool comparing two versions of a program's LTS and emitting a Markdown/HTML summary of newly possible outcomes, newly blocked scenarios (naming the blocking rule), and new/resolved violations—illustrated with Item 5's Existential LSC SVGs.
-- **Why here:** Reuses LTS reachability (Item 3) and witness-to-LSC rendering (Item 5) to bring non-Clojure reviewers into PRs.
+### 10. [ ] Causal Provenance Slice ("Why Did This Event Happen?")
+- **What:** Clicking a step in an Explorer trace (or LSC card) highlights its backward causal chain—who requested it, what earlier event woke that requester, and which earlier step lifted a block that had been holding it back—dimming unrelated concurrent events.
 
 ---
 
-## Phase 4 — Whole-Program Compression & Rule Synthesis (Higher Algorithmic Complexity)
+## Phase 4 — Whole-Program Graph Compression
 
-### 10. [ ] Single Bthread → Universal LSC ("Visual Rulebook Cards")
-- **What:** Render individual rule and safety bthreads as standalone `lsc-alpha universal` cards (`env` ↔ `rule`)—covering wait-then-request, `b/after-all` (`coregion` prechart), guards/blockers (`visible` watched events), and safety bthreads (forbidden precharts)—via constructor metadata or isolated bthread probing.
-- **Why later:** Straightforward for declarative constructors (`b/scenario`, `b/after-all`), but requires careful fallback/probing boundaries for arbitrary stateful `b/step` functions so cards never misstate a rule.
-
-### 11. [ ] Diamond-Collapsed "Watershed Map" & Partial-Order Folded LSCs
-- **What:** Detect commuting concurrency diamonds in `->lts` (independent events on disjoint bthreads that reconverge to the exact same state and reachable outcomes) and fold them:
-  - **Watershed Map:** whole-program overview graph that collapses `N!` concurrency grids into parallel pills (`CIP ∥ OFAC`) and branches only at true semantic forks ( plus an Outcome Funnel summary).
-  - **Folded LSCs:** collapse commuting diamonds into concurrent lifelines / `coregion`s so a multi-bthread sub-program can be read as a handful of LSCs rather than dozens of interleaved traces.
-- **Why last:** Highest algorithmic complexity (partial-order diamond equivalence + cycle layout), and Phases 1–2 already solve 80% of day-to-day exploration and communication needs.
+### 11. [ ] Diamond-Collapsed "Watershed Map"
+- **What:** Detect commuting concurrency diamonds in `graph/->lts` and collapse `N!` concurrency grids into parallel pills (`CIP ∥ OFAC`), branching only at true semantic "watershed" forks that change reachable outcomes (paired with an Outcome Funnel overview).
+- **Why last:** Highest graph-layout complexity, while Explorer wayfinding (Phase 1) and the partial-order folded LSC Gallery (Phase 2) already cover both interactive navigation and high-level visual review.

@@ -794,6 +794,58 @@
         (GET h "/p/counted" "mute=a")
         (is (= 4 @!builds) "reload cleared both baseline and cached variant")))))
 
+(deftest phase-1-showcase-demos
+  (testing "Wire transfer approvals: unlocks 2->1->0 blocks cleanly and breaks dual-approval safety when a guardrail is muted"
+    (let [wires (program/build (entry :wire-transfer-approvals))
+          start (at wires [])
+          dests (wayfinding/destinations wires start)]
+      (is (empty? (:findings dests)) "passing baseline has zero findings")
+      (is (= 2 (count (:blocked-by (first (:blocked start))))))
+      (is (= 1 (count (:blocked-by (first (:blocked (at wires ["manager/approved"])))))))
+      (let [unlocked (at wires ["manager/approved" "compliance/approved"])]
+        (is (empty? (:blocked unlocked)))
+        (is (= [:wire/released] (map :type (:choices unlocked)))))
+      (is (= #{:finished}
+             (kinds (at wires ["manager/approved" "compliance/approved" "wire/released" "wire/completed"]))))
+      (let [muted (program/build (entry :wire-transfer-approvals) #{:require-compliance-approval})
+            muted-dests (wayfinding/destinations muted (at muted []))
+            delta (whatif/compare-to-baseline wires muted muted-dests)
+            [new-v] (:new-findings delta)]
+        (is (= 1 (count (:new-findings delta))))
+        (is (empty? (:gained-endings delta)) "a terminal safety violation is not a clean ending")
+        (is (= :violation (:kind new-v)))
+        (is (= ":wire/released-without-dual-approval" (:label new-v)))
+        (is (= #{:violation} (kinds (position/locate muted (:trace new-v))))
+            "a terminal safety violation shows only the violation banner, not a green finished banner"))))
+
+  (testing "Order cancellation & refunds: shows premature finish, hot retry loop, and clean finish with Radar & Jump to"
+    (let [cancels (program/build (entry :order-cancellation))
+          after-cancel (at cancels ["order/cancelled"])
+          {:keys [findings endings]} (wayfinding/destinations cancels after-cancel)
+          badges-for (fn [ev-type]
+                       (mapv :kind
+                             (wayfinding/radar-badges
+                              cancels
+                              (first (filter #(= ev-type (:type %)) (:choices after-cancel))))))]
+      (is (= [:refund-sla] (map :bthread (:promises after-cancel))))
+      (is (= [:finish] (badges-for :refund/issued)))
+      (is (= [:promise :no-finish] (badges-for :cancellation/completed)))
+      (is (= [:finish :promise] (badges-for :refund/gateway-timeout)))
+      (is (= 2 (count findings)))
+      (is (= 1 (count endings)))
+      (let [reasons (set (map #(-> (position/locate cancels (:trace %)) :banners first :reason)
+                              findings))]
+        (is (= #{:finished :cycle} reasons)))))
+
+  (testing "Incident alerts: shows blocked + bthread-deferred + intra-bthread-deferred together and completes cleanly"
+    (let [alerts (program/build (entry :incident-alerts))
+          start (at alerts [])]
+      (is (= [:alert/page-oncall] (map :type (:choices start))))
+      (is (= [:alert/send-sms] (map :type (:blocked start))))
+      (is (= [:alert/email-digest :alert/page-backup] (map :type (:deferred start))))
+      (is (= #{:finished}
+             (kinds (at alerts ["page-oncall" "email-digest" "quiet-hours/ended" "send-sms" "acknowledged"])))))))
+
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""
                                 :make-config (fn [] (throw (ex-info "no such rule" {})))}])

@@ -466,14 +466,16 @@ Feature: Offer programs
 
 - Blocking an event at a chosen point to see what the program does without it.
 - Generating scenario or test code from a trace.
-- Warning that a choice leads to an ending, dead end or violation before it is
-  chosen.
-- A list of everything the model checker found, with a jump to each finding.
-- Showing unmet obligations (hot states) and endless loops (livelocks).
 - Friendly names or descriptions for events and bthreads.
 - Exploring past the configured limit on request.
-- Explaining why an event is *not* among the choices (which bthread blocks it).
 - Editing bthreads or programs from the explorer.
 - Two people sharing one live session.
 - A whole-program map.
 - Picking up code changes without being asked.
+
+## Added after the first version
+
+- **What is being held back**: shows active requests that cannot be chosen at the current position—either because a bthread blocks their event type (with what each blocker is waiting for) or because selection priority defers them behind a higher-priority request.
+- **Open promises**: shows active hot obligations (`:hot true`) and warns when a position finishes, stops, or loops without fulfilling an open promise.
+- **Jump to and Radar**: lists findings, clean endings, and reachable event types with one-click jumps to their shortest witness traces, plus an opt-in `?radar=1` toggle showing reachable outcomes on each choice.
+- **What-If rule muting**: lets the user mute any configured bthread via `?mute=...` from the Bthreads view and summarizes how findings, endings, and reachable events change against the baseline program.

@@ -135,12 +135,13 @@
              :reported-by (:requested-by last-edge)})
 
       (:terminal? last-edge)
-      (conj (if hot?
-              {:kind :unfulfilled
-               :reason :finished
-               :title "The program finished with an unfulfilled promise"
-               :bthreads promise-bthreads}
-              {:kind :finished
+      (cond->
+        hot? (conj {:kind :unfulfilled
+                    :reason :finished
+                    :title "The program finished with an unfulfilled promise"
+                    :bthreads promise-bthreads})
+        (and (not hot?) (not (:violation? last-edge)))
+        (conj {:kind :finished
                :title "The program has finished"
                :text (str (pr-str (:type last-edge))
                           " ended the program. There are no further choices.")}))
