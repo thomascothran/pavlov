@@ -6,18 +6,31 @@
             [clojure.string :as str]
             [dev.onionpancakes.chassis.core :as c]
             [tech.thomascothran.pavlov.explorer.program :as program]
-            [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]))
+            [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]
+            [tech.thomascothran.pavlov.explorer.whatif :as whatif])
+  (:import [java.net URLEncoder]))
 
 ;; ---------------------------------------------------------------------------
 ;; Addresses
 
+(defn- mute-token
+  [x]
+  (if (string? x) x (program/bthread-token x)))
+
+(defn- encode-param
+  [s]
+  (URLEncoder/encode (str s) "UTF-8"))
+
 (defn href
   "Address of a position: a program id, the fingerprints of the trace, and
-  optional view toggles (`:bthreads?`, `:radar?`)."
+  optional view toggles (`:bthreads?`, `:radar?`, `:muted`)."
   ([program-id] (href program-id [] nil))
-  ([program-id trace {:keys [bthreads? radar?]}]
-   (let [qs (->> [(when bthreads? "bthreads=1")
-                  (when radar? "radar=1")]
+  ([program-id trace {:keys [bthreads? radar? muted]}]
+   (let [mute-qs (map #(str "mute=" (encode-param %))
+                      (sort (distinct (map mute-token muted))))
+         qs (->> (concat [(when bthreads? "bthreads=1")
+                          (when radar? "radar=1")]
+                         mute-qs)
                  (remove nil?)
                  (str/join "&"))]
      (str "/p/" program-id
@@ -142,6 +155,8 @@
    [:input {:type "hidden" :name "trace" :value (str/join "." trace)}]
    (when (:bthreads? opts) [:input {:type "hidden" :name "bthreads" :value "1"}])
    (when (:radar? opts) [:input {:type "hidden" :name "radar" :value "1"}])
+   (for [tok (sort (distinct (map mute-token (:muted opts))))]
+     [:input {:type "hidden" :name "mute" :value tok}])
    [:button.btn {:type "submit" :title "Rebuild this program from its current code"}
     "Reload program"]])
 
@@ -346,44 +361,67 @@
           [:div.promise-wait (blocker-release wait-on request)]])
        [:p.dim "No open promises."])]))
 
+(defn- toggle-mute-opts
+  [opts bthread-name]
+  (let [current (set (:muted opts))
+        next-muted (if (contains? current bthread-name)
+                     (disj current bthread-name)
+                     (conj current bthread-name))]
+    (if (seq next-muted)
+      (assoc opts :muted next-muted)
+      (dissoc opts :muted :baseline))))
+
 (defn- bthread-item
-  [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block hot?]} index]
-  (let [finished? (and (empty? request) (empty? wait-on) (empty? block) (not hot?))
-        changed? (contains? changed bthread-name)
+  [program {:keys [changed trace]} opts bthread-name {:keys [state priority request wait-on block hot?]} index]
+  (let [muted? (contains? (:muted program) bthread-name)
+        mutable? (contains? (:roles program) bthread-name)
+        finished? (and (not muted?) (empty? request) (empty? wait-on) (empty? block) (not hot?))
+        changed? (and (not muted?) (contains? changed bthread-name))
         role (role-of program bthread-name)
-        show-prio? (and (not finished?) (show-priority? role priority))
+        show-prio? (and (not muted?) (not finished?) (show-priority? role priority))
         source (get-in program [:sources bthread-name])
         dialog-id (str "code-" index)]
-    [:details {:class (str "bt" (when changed? " changed"))
-               :data-keep (str (:id program) "/" (pr-str bthread-name))}
-     [:summary
-      [:div.bt-name (name-html bthread-name)]
-      [:div.bt-sum
-       (when changed? [:span.pill.changed "changed by last event"])
-       (when show-prio? [:span.pill.priority (str "priority " (pr-str priority))])
-       (when hot? [:span.pill.hot "hot"])
-       (if finished?
-         [:span.pill.done "finished"]
-         (str/join " · "
-                   (remove nil?
-                           [(when (seq request) (str "requesting " (count request)))
-                            (when (seq wait-on) (str "waiting for " (count wait-on)))
-                            (when (seq block) (str "blocking " (count block)))])))]]
-     [:dl.bt-body
-      (when show-prio?
-        (list [:dt.label "Priority"] [:dd [:span.chip.priority (pr-str priority)]]))
-      [:dt.label "Requesting"] [:dd (chips request "req")]
-      [:dt.label "Waiting for"] [:dd (chips wait-on "wait")]
-      [:dt.label "Blocking"] [:dd (chips block "block")]
-      (when-not finished?
-        (list [:dt.label "Internal state"] [:dd [:span.chip.state (pr-str state)]]))
-      (when source
-        (list
-         [:dd.code-link [:button.btn {:type "button" :data-dialog dialog-id} "View code"]]
-         [:dialog.code {:id dialog-id}
-          [:h2 [:span.mono (name-html bthread-name)] " " (pill (role-of program bthread-name))
-           [:button.btn {:type "button" :data-close true} "Close"]]
-          [:pre source]]))]]))
+    [:div {:class (str "bt-row" (when muted? " is-muted"))}
+     [:details {:class (str "bt" (when changed? " changed") (when muted? " muted"))
+                :data-keep (str (:id program) "/" (pr-str bthread-name))}
+      [:summary
+       [:div.bt-name (name-html bthread-name)]
+       [:div.bt-sum
+        (when changed? [:span.pill.changed "changed by last event"])
+        (when show-prio? [:span.pill.priority (str "priority " (pr-str priority))])
+        (when hot? [:span.pill.hot "hot"])
+        (cond
+          muted? [:span.pill.muted-bt "muted"]
+          finished? [:span.pill.done "finished"]
+          :else
+          (str/join " · "
+                    (remove nil?
+                            [(when (seq request) (str "requesting " (count request)))
+                             (when (seq wait-on) (str "waiting for " (count wait-on)))
+                             (when (seq block) (str "blocking " (count block)))])))]]
+      [:dl.bt-body
+       (if muted?
+         [:dd.muted "Omitted in this What-If run. Unmute to restore it."]
+         (list
+          (when show-prio?
+            (list [:dt.label "Priority"] [:dd [:span.chip.priority (pr-str priority)]]))
+          [:dt.label "Requesting"] [:dd (chips request "req")]
+          [:dt.label "Waiting for"] [:dd (chips wait-on "wait")]
+          [:dt.label "Blocking"] [:dd (chips block "block")]
+          (when-not finished?
+            (list [:dt.label "Internal state"] [:dd [:span.chip.state (pr-str state)]]))))
+       (when source
+         (list
+          [:dd.code-link [:button.btn {:type "button" :data-dialog dialog-id} "View code"]]
+          [:dialog.code {:id dialog-id}
+           [:h2 [:span.mono (name-html bthread-name)] " " (pill (role-of program bthread-name))
+            [:button.btn {:type "button" :data-close true} "Close"]]
+           [:pre source]]))]]
+     (when mutable?
+       [:a {:class (str "btn bt-mute" (when muted? " on"))
+            :href (href (:id program) trace (toggle-mute-opts opts bthread-name))
+            :title (if muted? "Restore this bthread" "Omit this bthread to test What-If")}
+        (if muted? "Unmute" "Mute")])]))
 
 (defn- step-distance
   [{:keys [steps scope here?]}]
@@ -449,31 +487,99 @@
        (for [dest events] (jump-item program opts dest))
        [:p.dim "No events were explored."])]]])
 
+(defn- whatif-jump-link
+  [program opts {:keys [label trace here?] :as dest}]
+  (if here?
+    [:span.mono label " (you are here)"]
+    [:a {:href (href (:id program) trace opts)}
+     [:span.mono label] " (" (step-distance dest) ")"]))
+
+(defn- whatif-banner
+  [program {:keys [trace]} opts delta]
+  (when delta
+    (let [{:keys [muted new-findings resolved-findings unchecked-findings
+                  gained-endings lost-endings gained-events lost-events]} delta
+          has-diff? (some seq [new-findings resolved-findings unchecked-findings
+                               gained-endings lost-endings gained-events lost-events])
+          id (:id program)]
+      [:div.banner.whatif
+       [:div.whatif-head
+        [:h3 "What-If mode · " (count muted) " muted"]
+        [:a.btn {:href (href id trace (dissoc opts :muted :baseline))} "Restore all"]]
+       [:div.whatif-chips
+        (for [bt muted]
+          [:span.whatif-chip
+           (pill (role-of program bt)) " "
+           [:span.mono (name-html bt)]
+           [:a.unmute-x {:href (href id trace (toggle-mute-opts opts bt))
+                         :title (str "Unmute " (pr-str bt))} "×"]])]
+       (if has-diff?
+         [:ul.whatif-deltas
+          (for [f new-findings]
+            [:li.delta-new
+             [:span.pill.blocked "new finding"] " "
+             (whatif-jump-link program opts f)
+             (when (seq (:bthreads f))
+               (list " · " (requesters program (:bthreads f))))])
+          (for [f resolved-findings]
+            [:li.delta-resolved
+             [:span.pill.radar-finish "no longer occurs"] " "
+             [:span.mono (:label f)]
+             (when (seq (:bthreads f))
+               (list " · " (requesters program (:bthreads f))))])
+          (for [f unchecked-findings]
+            [:li.delta-unchecked
+             [:span.pill.deferred "not checked"]
+             [:span.mono (:label f)]
+             [:span "(reporter muted: "
+              (requesters program (filter (set muted) (:bthreads f)))
+              ")"]])
+          (for [e gained-endings]
+            [:li.delta-gained
+             [:span.pill.radar-finish "new ending"]
+             (whatif-jump-link program opts e)])
+          (when (seq lost-endings)
+            [:li.delta-lost
+             [:span.pill.deferred "ending unreachable"]
+             [:span (interpose ", " (map (fn [l] [:span.mono l]) lost-endings))]])
+          (for [ev gained-events]
+            [:li.delta-gained
+             [:span.pill.jump-event "newly reachable"]
+             (whatif-jump-link program opts ev)])
+          (when (seq lost-events)
+            [:li.delta-lost
+             [:span.pill.done "no longer reachable"]
+             [:span (interpose ", " (map (fn [l] [:span.mono l]) lost-events))]])]
+         [:p.dim "No change to findings, endings, or reachable events compared to baseline."])])))
+
 (defn- drawer
   [program {:keys [bthreads trace] :as position} opts]
-  (let [;; bthreads that have finished are no longer at the node; they are
-        ;; still listed, with nothing left to do
+  (let [;; bthreads that have finished or been muted are no longer at the node;
+        ;; they are still listed under their role
         bthreads (merge (zipmap (keys (:roles program)) (repeat {})) bthreads)
         by-role (group-by #(role-of program (key %)) bthreads)
         index (zipmap (keys bthreads) (range))]
     [:aside.drawer
      [:h2 "Bthreads" [:a.btn {:href (href (:id program) trace (dissoc opts :bthreads?))} "Close"]]
-     [:p.muted "What each part of the program is asking for, waiting for and preventing at your position."]
+     [:p.muted "What each part of the program is asking for, waiting for and preventing. Mute any bthread to test What-If."]
      (for [role program/role-order
            :let [items (sort-by (comp pr-str key) (get by-role role))]
            :when (seq items)]
        (list [:div.group (pill role)]
              (for [[bthread-name doing] items]
-               (bthread-item program position bthread-name doing (index bthread-name)))))]))
+               (bthread-item program position opts bthread-name doing (index bthread-name)))))]))
 
 (defn program
-  "The page for one position in a program. `opts` may set `:bthreads?` to show
-  the bthread view and `:radar?` to show reachable outcomes on each choice."
+  "The page for one position in a program. `opts` may set `:bthreads?`,
+  `:radar?`, `:muted`, and `:baseline`."
   [program {:keys [steps trace] :as position} opts]
   (let [id (:id program)
         back? (seq steps)
         dests (wayfinding/destinations program position)
-        finding-count (count (:findings dests))]
+        finding-count (count (:findings dests))
+        muted-count (count (:muted program))
+        delta (when-let [baseline (:baseline opts)]
+                (whatif/compare-to-baseline baseline program dests))]
     (shell
      (str (:name program) " · Pavlov Explorer")
      (topbar
@@ -496,12 +602,15 @@
       (reload-form id trace opts)
       [:a {:class (str "btn" (when (:bthreads? opts) " on"))
            :href (href id trace (update opts :bthreads? not))}
-       "Bthreads"])
+       "Bthreads"
+       (when (pos? muted-count)
+         [:span.mute-badge muted-count])])
      [:div.frame
       [:main.stage
        [:div.a-grid
         (trail id position opts)
         [:div
+         (whatif-banner program position opts delta)
          (here-card program position)
          (for [b (:banners position)]
            (banner program position opts b))

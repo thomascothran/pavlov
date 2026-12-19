@@ -310,6 +310,34 @@ a.jump-item:hover { background: #2f2f2f; border-left-color: var(--cyan); transfo
 .pill.jump-finish { color: var(--green); border-color: rgba(142, 255, 113, 0.45); background: rgba(142, 255, 113, 0.08); }
 .pill.jump-event { color: var(--cyan); border-color: rgba(143, 245, 255, 0.35); background: rgba(143, 245, 255, 0.08); }
 
+/* ---- what-if rule muting ---- */
+.mute-badge {
+  display: inline-block; margin-left: 6px; padding: 0 5px;
+  background: var(--amber); color: #191202; font-family: var(--mono); font-size: 10px; font-weight: 700;
+}
+.banner.whatif { border-color: var(--amber); background: rgba(255, 209, 102, 0.08); margin-bottom: 20px; }
+.whatif-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.banner.whatif h3 { margin: 0; color: var(--amber); }
+.whatif-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.whatif-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  background: var(--low); border: 1px solid rgba(255, 209, 102, 0.4); font-size: 12px;
+}
+.unmute-x {
+  color: var(--amber); text-decoration: none; font-weight: 700; font-size: 14px; line-height: 1; padding: 0 2px;
+}
+.unmute-x:hover { color: var(--text); }
+.whatif-deltas { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid rgba(255, 209, 102, 0.25); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.whatif-deltas li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
+.whatif-deltas a { color: var(--cyan); }
+.bt-row { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 4px; }
+.bt-row .bt { flex: 1; min-width: 0; margin-bottom: 0; }
+.bt-row.is-muted .bt { opacity: 0.72; border-left-color: var(--amber); }
+.bt-row.is-muted .bt-name { text-decoration: line-through; color: var(--muted); }
+.bt-mute { flex: none; min-width: 66px; text-align: center; padding: 5px 8px; margin-top: 6px; font-size: 9px; }
+.bt-mute.on { background: var(--amber); border-color: var(--amber); color: #191202; }
+.pill.muted-bt { color: var(--amber); border-color: rgba(255, 209, 102, 0.45); background: rgba(255, 209, 102, 0.1); }
+
 /* ---- bthread view ---- */
 .drawer { top: 49px; }
 .drawer h2 .btn { margin-left: auto; }

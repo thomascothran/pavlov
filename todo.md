@@ -25,9 +25,9 @@ Items are ordered chronologically so that:
   - **Outcome Radar (`Radar` topbar toggle, `?radar=1`, off by default):** badges each choice with reachable outcomes (`can finish`, `can violate rule`, `can break promise`, `can get stuck`, `no path to finish`, `reaches exploration limit`).
 - **Why here:** Turns Explorer from blind manual clicking into goal-directed exploration before we add sequence diagrams and sandboxes.
 
-### 4. [ ] Interactive "What-If" Rule Muting (Counterfactual Sandbox)
-- **What:** Allow toggling individual rule/safety bthreads off (or adding a temporary block on an event type) from the Explorer UI, rebuilding the LTS on the fly, and surfacing any newly introduced safety violations, deadlocks, or newly reachable events—with a one-click jump (via Item 3's wayfinding) to the witness trace.
-- **Why here:** Reuses Item 1 (seeing unblocked requests move into choices) and Item 3 (jumping directly to the counterexample when muting a rule breaks a safety check).
+### 4. [x] Interactive "What-If" Rule Muting (Counterfactual Sandbox)
+- **What:** Added `?mute=...` URL-driven counterfactual muting for any configured bthread (`rule`, `environment`, or `safety check`) with Mute/Unmute switches in the Bthreads drawer, a bounded per-program variant cache (cleared on reload), and a **What-If mode** banner (`explorer.whatif`) summarizing new findings (with jump links), newly unlocked/lost endings and events, genuinely resolved findings, and findings marked **not checked** when their reporting bthread was muted.
+- **Why here:** Reuses Item 1 (seeing unblocked requests move into choices) and Item 3 (jumping directly to new counterexamples when muting a rule breaks an invariant or promise).
 
 ---
 

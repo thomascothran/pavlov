@@ -37,6 +37,43 @@
   [event]
   (format "%08x" (hash event)))
 
+(defn bthread-token
+  "Stable URL token for a configured bthread name."
+  [bthread-name]
+  (if (keyword? bthread-name)
+    (subs (str bthread-name) 1)
+    (pr-str bthread-name)))
+
+(defn resolve-muted
+  "Match raw URL mute tokens against configured bthread names in `roles`,
+  returning a set of valid bthread names (ignoring unknown tokens)."
+  [roles tokens]
+  (if (empty? tokens)
+    #{}
+    (let [lookup (reduce (fn [m k]
+                           (assoc m (bthread-token k) k (pr-str k) k))
+                         {}
+                         (keys roles))]
+      (into #{} (keep lookup) tokens))))
+
+(defn- filter-bthreads
+  [bthreads muted]
+  (if (empty? muted)
+    bthreads
+    (cond
+      (map? bthreads) (apply dissoc bthreads muted)
+      (sequential? bthreads) (into [] (remove (comp muted first)) bthreads)
+      :else bthreads)))
+
+(defn- mute-config
+  [config muted]
+  (if (empty? muted)
+    config
+    (-> config
+        (update :bthreads filter-bthreads muted)
+        (update :environment-bthreads filter-bthreads muted)
+        (update :safety-bthreads filter-bthreads muted))))
+
 (def role-order [:rule :environment :safety :spawned])
 
 (defn- roles
@@ -74,45 +111,52 @@
   5000)
 
 (defn build
-  "Explore a catalogue entry's program. Returns:
+  "Explore a catalogue entry's program, optionally with a set of `muted`
+  bthread names omitted from the run. Returns:
 
     :id :name :description
     :check-deadlock? - false when the config turns deadlock checking off
     :truncated?      - true when exploration stopped at `:max-nodes`
     :root            - id of the starting node
     :roles           - bthread name -> :rule, :environment or :safety
+    :muted           - set of muted bthread names (empty for baseline)
     :sources         - bthread name -> source text, where available
     :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block :hot?}
     :out             - node id -> vector of edges leaving it, each
                        {:from :to :event :fingerprint :type :terminal?
                         :violation? :requested-by}
     :wayfinding      - precomputed reachability sets and root shortest-path tree"
-  [entry]
-  (let [config ((:make-config entry))
-        lts (graph/->lts (check/assemble-bthreads config)
-                         {:max-nodes (:max-nodes config default-max-nodes)})
-        edges (mapv (fn [{:keys [from event] :as edge}]
-                      (assoc edge
-                             :fingerprint (fingerprint event)
-                             :type (e/type event)
-                             :terminal? (boolean (e/terminal? event))
-                             :violation? (boolean (and (map? event)
-                                                       (:invariant-violated event)))
-                             :requested-by (vec (sort-by pr-str
-                                                         (get-in lts [:nodes from :requests event])))))
-                    (:edges lts))
-        built {:id (program-id entry)
-               :name (:name entry)
-               :description (:description entry)
-               :check-deadlock? (not= false (:check-deadlock? config))
-               :truncated? (boolean (:truncated lts))
-               :root (:root lts)
-               :roles (roles config)
-               :sources (into {}
-                              (keep (fn [[bthread-name v]]
-                                      (when-let [source (source-of v)]
-                                        [bthread-name source])))
-                              (:sources entry))
-               :nodes (update-vals (:nodes lts) node->bthreads)
-               :out (group-by :from edges)}]
-    (assoc built :wayfinding (wayfinding/build-index built))))
+  ([entry] (build entry #{}))
+  ([entry muted]
+   (let [config ((:make-config entry))
+         all-roles (roles config)
+         muted-set (into #{} (filter #(contains? all-roles %)) muted)
+         active-config (mute-config config muted-set)
+         lts (graph/->lts (check/assemble-bthreads active-config)
+                          {:max-nodes (:max-nodes config default-max-nodes)})
+         edges (mapv (fn [{:keys [from event] :as edge}]
+                       (assoc edge
+                              :fingerprint (fingerprint event)
+                              :type (e/type event)
+                              :terminal? (boolean (e/terminal? event))
+                              :violation? (boolean (and (map? event)
+                                                        (:invariant-violated event)))
+                              :requested-by (vec (sort-by pr-str
+                                                          (get-in lts [:nodes from :requests event])))))
+                     (:edges lts))
+         built {:id (program-id entry)
+                :name (:name entry)
+                :description (:description entry)
+                :check-deadlock? (not= false (:check-deadlock? config))
+                :truncated? (boolean (:truncated lts))
+                :root (:root lts)
+                :roles all-roles
+                :muted muted-set
+                :sources (into {}
+                               (keep (fn [[bthread-name v]]
+                                       (when-let [source (source-of v)]
+                                         [bthread-name source])))
+                               (:sources entry))
+                :nodes (update-vals (:nodes lts) node->bthreads)
+                :out (group-by :from edges)}]
+     (assoc built :wayfinding (wayfinding/build-index built)))))

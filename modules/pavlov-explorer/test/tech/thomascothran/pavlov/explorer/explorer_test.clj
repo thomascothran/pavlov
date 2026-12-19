@@ -8,6 +8,7 @@
             [tech.thomascothran.pavlov.explorer.position :as position]
             [tech.thomascothran.pavlov.explorer.program :as program]
             [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]
+            [tech.thomascothran.pavlov.explorer.whatif :as whatif]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.model.check :as check]))
 
@@ -682,6 +683,116 @@
         (is (str/includes? body "Clean endings · 1"))
         (is (str/includes? body "+3 steps from here"))
         (is (str/includes? body "+1 step from here"))))))
+
+(deftest whatif-rule-muting
+  (testing "muting :hold-part-paid-orders genuinely resolves the partial-payment finding while :ship-when-paid stays active"
+    (let [variant (program/build (entry :order-fulfilment) #{:hold-part-paid-orders})
+          pos (at variant ["order/placed" ":amount 50"])
+          dests (wayfinding/destinations variant pos)
+          delta (whatif/compare-to-baseline @orders variant dests)]
+      (is (= [:order/shipped] (map :type (:choices pos)))
+          "underpaid order can now ship once hold rule is muted")
+      (is (empty? (:new-findings delta)))
+      (is (= 1 (count (:resolved-findings delta))))
+      (is (empty? (:unchecked-findings delta)))))
+
+  (testing "muting the reporting bthread itself (:ship-when-paid) marks the finding unchecked rather than resolved"
+    (let [variant (program/build (entry :order-fulfilment) #{:ship-when-paid})
+          dests (wayfinding/destinations variant (at variant []))
+          delta (whatif/compare-to-baseline @orders variant dests)]
+      (is (empty? (:resolved-findings delta)))
+      (is (= 1 (count (:unchecked-findings delta))))
+      (is (= [":order/completed"] (:lost-endings delta)))
+      (is (= [":order/completed" ":order/shipped"] (:lost-events delta)))))
+
+  (testing "muting :retry-declined-payment introduces a new deadlock finding with a live witness trace"
+    (let [variant (program/build (entry :order-fulfilment) #{:retry-declined-payment})
+          dests (wayfinding/destinations variant (at variant []))
+          delta (whatif/compare-to-baseline @orders variant dests)
+          [new-f] (:new-findings delta)]
+      (is (= 1 (count (:new-findings delta))))
+      (is (= :stuck (:kind new-f)))
+      (is (= #{:stuck} (kinds (position/locate variant (:trace new-f)))))
+      (is (= [":payment/retry-requested"] (:lost-events delta)))))
+
+  (testing "account opening: muting both compliance locks unlocks :initial-deposit-requested; muting safety check marks violation unchecked"
+    (let [unlocked (program/build (entry :account-opening)
+                                  #{:bank/block-deposit-until-cip-verified
+                                    :bank/block-opening-until-ofac-cleared})
+          delta-unlock (whatif/compare-to-baseline @accounts unlocked
+                                                   (wayfinding/destinations unlocked (at unlocked [])))]
+      (is (= [":initial-deposit-requested"] (map :label (:gained-events delta-unlock))))
+      (is (contains? (set (map :type (:choices (at unlocked [])))) :initial-deposit-requested)))
+    (let [no-pay (program/build (entry :account-opening) #{:bank/pay-deposit})
+          delta-pay (whatif/compare-to-baseline @accounts no-pay
+                                                (wayfinding/destinations no-pay (at no-pay [])))]
+      (is (= 1 (count (:resolved-findings delta-pay))))
+      (is (empty? (:unchecked-findings delta-pay))))
+    (let [no-safety (program/build (entry :account-opening)
+                                   #{:bank/account-opening-requires-ofac-screening})
+          delta-safety (whatif/compare-to-baseline @accounts no-safety
+                                                   (wayfinding/destinations no-safety (at no-safety [])))]
+      (is (empty? (:resolved-findings delta-safety)))
+      (is (= 1 (count (:unchecked-findings delta-safety))))))
+
+  (testing "muting works on priority-ordered vector bthreads as well as maps"
+    (let [entry* {:id :ordered
+                  :name "Ordered"
+                  :description ""
+                  :make-config (fn [] {:bthreads [[:first-bt (b/scenario [{:request #{:a}}])]
+                                                  [:second-bt (b/scenario [{:request #{:b}}])]]})}
+          variant (program/build entry* #{:first-bt})]
+      (is (= [:b] (map :type (:choices (at variant []))))))))
+
+(deftest whatif-on-program-page
+  (let [handler (make-handler)]
+    (testing "Bthreads drawer renders Mute/Unmute links and What-If banner summarizes baseline delta"
+      (let [fps (trace @orders ["order/placed" ":amount 50"])
+            {:keys [status body]} (GET handler
+                                       (page/href "order-fulfilment" fps nil)
+                                       "bthreads=1&mute=hold-part-paid-orders")]
+        (is (= 200 status))
+        (is (str/includes? body "What-If mode · 1 muted"))
+        (is (str/includes? body "Restore all"))
+        (is (str/includes? body "no longer occurs"))
+        (is (str/includes? body ":order/shipped"))
+        (is (str/includes? body "Unmute"))
+        (is (str/includes? body "pill muted-bt\">muted</span>"))
+        (is (str/includes? body "class=\"mute-badge\">1</span>"))))
+    (testing "muting a reporter displays 'not checked' instead of 'no longer occurs'"
+      (let [{:keys [status body]} (GET handler "/p/order-fulfilment" "mute=ship-when-paid")]
+        (is (= 200 status))
+        (is (str/includes? body "not checked"))
+        (is (not (str/includes? body "no longer occurs")))))
+    (testing "qualified keyword mute tokens round-trip through query string and unknown tokens are ignored"
+      (let [{:keys [status body]} (GET handler "/p/account-opening"
+                                       "mute=bank%2Fblock-deposit-until-cip-verified&mute=bank%2Fblock-opening-until-ofac-cleared&mute=does-not-exist")]
+        (is (= 200 status))
+        (is (str/includes? body "What-If mode · 2 muted"))
+        (is (str/includes? body "newly reachable"))
+        (is (str/includes? body ":initial-deposit-requested"))))
+    (testing "reload preserves mute params and clears cached variants"
+      (let [!builds (atom 0)
+            h (make-handler [{:id "counted"
+                              :name "Counted"
+                              :description ""
+                              :make-config (fn []
+                                             (swap! !builds inc)
+                                             {:bthreads {:a (b/scenario [{:request #{:a}}])
+                                                         :b (b/scenario [{:request #{:b}}])}})}])]
+        (GET h "/p/counted" "mute=a")
+        (GET h "/p/counted" "mute=a")
+        (is (= 2 @!builds) "baseline + one cached muted variant")
+        (let [resp (h {:request-method :post
+                       :uri "/p/counted/reload"
+                       :headers {"content-type" "application/x-www-form-urlencoded"}
+                       :body (java.io.ByteArrayInputStream.
+                              (.getBytes "trace=&bthreads=1&radar=1&mute=a"))})]
+          (is (= 303 (:status resp)))
+          (is (= "/p/counted?bthreads=1&radar=1&mute=a"
+                 (get-in resp [:headers "location"]))))
+        (GET h "/p/counted" "mute=a")
+        (is (= 4 @!builds) "reload cleared both baseline and cached variant")))))
 
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""
