@@ -19,10 +19,10 @@ Items are ordered chronologically so that:
 - **What:** Surface active `{:hot true}` bids on the current position in an always-visible **Open promises** panel (with a `hot` badge in the Bthreads drawer), and upgrade position banners to catch all three hot-state liveness failures (premature finish, stopping/getting stuck while hot, and uninterrupted hot revisit loops). Also added a post-payment `:hot true` shipping obligation to `Order fulfilment` in `demo.clj`.
 - **Why here:** Tiny delta right alongside Item 1; `->lts` already tracks `:hot` and `:bthread->bid`. Completes the local picture of "what can happen, what is held back, and what is owed."
 
-### 3. [ ] "Take Me To..." Wayfinding & Opt-In Outcome Radar
-- **What:** Add a shared reverse-reachability + shortest-path index over the explored LTS in `explorer.program`:
-  - **Take Me To...:** jump straight to the shortest trace that reaches a chosen event type, a proper ending, a stuck state (deadlock), an unmet promise, or a rule violation.
-  - **Outcome Radar (opt-in lens):** when toggled on, badge each choice with which outcomes remain reachable from it (highlighting "points of no return").
+### 3. [x] "Take Me To..." Wayfinding & Opt-In Outcome Radar
+- **What:** Added `explorer.wayfinding` with a precomputed reverse-reachability + root shortest-path index in `explorer.program`:
+  - **Jump to (`Jump to` topbar button + modal with live filter):** jump straight to the shortest trace for any finding (rule violation, unfulfilled promise, hot loop, or stuck state), clean ending, or reachable event type — extending the current trace (`+K steps from here`) when reachable ahead and falling back to `from start` otherwise, without falsely flagging truncated frontiers.
+  - **Outcome Radar (`Radar` topbar toggle, `?radar=1`, off by default):** badges each choice with reachable outcomes (`can finish`, `can violate rule`, `can break promise`, `can get stuck`, `no path to finish`, `reaches exploration limit`).
 - **Why here:** Turns Explorer from blind manual clicking into goal-directed exploration before we add sequence diagrams and sandboxes.
 
 ### 4. [ ] Interactive "What-If" Rule Muting (Counterfactual Sandbox)

@@ -7,6 +7,7 @@
             [tech.thomascothran.pavlov.explorer.page :as page]
             [tech.thomascothran.pavlov.explorer.position :as position]
             [tech.thomascothran.pavlov.explorer.program :as program]
+            [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.model.check :as check]))
 
@@ -552,6 +553,135 @@
       (is (= 200 status))
       (is (str/includes? body "pill hot\">hot</span>"))
       (is (not (str/includes? body "pill done\">finished</span>"))))))
+
+(deftest wayfinding-radar-badges
+  (testing "order fulfilment distinguishes clean paths, traps, and recoverable detours"
+    (let [choices (:choices (at @orders ["order/placed"]))
+          badges-for (fn [substr]
+                       (mapv :kind
+                             (wayfinding/radar-badges
+                              @orders
+                              (first (filter #(str/includes? (pr-str (:event %)) substr) choices)))))]
+      (is (= [:finish] (badges-for ":amount 100")))
+      (is (= [:promise :no-finish] (badges-for ":amount 50")))
+      (is (= [:finish :promise] (badges-for "declined")))))
+
+  (testing "account opening flags safety violations without false no-finish warnings"
+    (let [[deposit-edge] (filter #(= :initial-deposit-paid (:type %))
+                                 (:choices (at @accounts [])))
+          badges (mapv :kind (wayfinding/radar-badges @accounts deposit-edge))]
+      (is (= [:violation] badges))))
+
+  (testing "truncated ticket queue badges exploration limit rather than stuck or promise"
+    (let [[open-edge] (:choices (at @tickets []))]
+      (is (= [:edge] (mapv :kind (wayfinding/radar-badges @tickets open-edge)))))))
+
+(deftest wayfinding-destinations
+  (testing "account opening surfaces the hidden OFAC safety violation with its shortest 3-step witness"
+    (let [{:keys [findings]} (wayfinding/destinations @accounts (at @accounts []))
+          [viol] findings
+          landed (position/locate @accounts (:trace viol))]
+      (is (= 1 (count findings)))
+      (is (= :violation (:kind viol)))
+      (is (= 3 (:steps viol)))
+      (is (= :here (:scope viol)))
+      (is (contains? (kinds landed) :violation))))
+
+  (testing "order fulfilment jumps from current position when reachable and falls back to start when trapped"
+    (let [after-placed (at @orders ["order/placed"])
+          {:keys [findings endings]} (wayfinding/destinations @orders after-placed)
+          [ending] endings
+          [finding] findings]
+      (is (= :here (:scope ending)))
+      (is (= 3 (:steps ending)))
+      (is (= (:trace after-placed) (subvec (:trace ending) 0 1)))
+      (is (= #{:finished} (kinds (position/locate @orders (:trace ending)))))
+      (is (= :unfulfilled (:kind finding)))
+      (is (= :here (:scope finding)))
+      (is (= 1 (:steps finding))))
+    (let [trapped (at @orders ["order/placed" ":amount 50"])
+          {:keys [findings endings]} (wayfinding/destinations @orders trapped)
+          [ending] endings
+          [finding] findings]
+      (is (:here? finding) "already at the unfulfilled-promise state")
+      (is (= :start (:scope ending)) "clean ending falls back to start once trapped")
+      (is (= 4 (:steps ending)))
+      (is (= #{:finished} (kinds (position/locate @orders (:trace ending)))))))
+
+  (testing "truncated program omits false stuck/promise findings but still jumps directly to deep events"
+    (let [{:keys [findings events]} (wayfinding/destinations @tickets (at @tickets []))
+          escalated (first (filter #(= ":ticket/escalated" (:label %)) events))
+          landed (position/locate @tickets (:trace escalated))]
+      (is (empty? findings))
+      (is (= 4 (:steps escalated)))
+      (is (= :ticket/escalated (:type (:edge (peek (:steps landed))))))))
+
+  (testing "hot cycle and cold deadlock each produce exact witness traces that trigger their banners"
+    (let [hot-loop (program/build
+                    {:id :hot-loop
+                     :name "Hot loop"
+                     :description ""
+                     :make-config
+                     (fn []
+                       {:bthreads
+                        {:starter (b/scenario [{:request #{:paid}}])
+                         :poller (b/step
+                                  (fn [s ev]
+                                    (case (or s :idle)
+                                      :idle (if (= :paid ev)
+                                              [:poll {:request #{:poll} :hot true}]
+                                              [:idle {:wait-on #{:paid}}])
+                                      :poll [:backordered {:request #{:backordered} :hot true}]
+                                      :backordered [:poll {:request #{:poll} :hot true}])))}})})
+          {:keys [findings]} (wayfinding/destinations hot-loop (at hot-loop []))
+          [cycle-dest] findings
+          landed (position/locate hot-loop (:trace cycle-dest))]
+      (is (= :unfulfilled (:kind cycle-dest)))
+      (is (= :cycle (:reason (first (:banners landed))))))
+    (let [cold-stuck (program/build
+                      {:id :cold-stuck
+                       :name "Cold stuck"
+                       :description ""
+                       :make-config (fn [] {:bthreads {:a (b/scenario [{:request #{:step}}])}})})
+          {:keys [findings]} (wayfinding/destinations cold-stuck (at cold-stuck []))
+          [stuck-dest] findings]
+      (is (= :stuck (:kind stuck-dest)))
+      (is (= #{:stuck} (kinds (position/locate cold-stuck (:trace stuck-dest))))))))
+
+(deftest radar-and-jump-to-on-program-page
+  (let [handler (make-handler)
+        fps (trace @orders ["order/placed"])]
+    (testing "radar is off by default and shows outcome badges when ?radar=1"
+      (let [off-body (:body (GET handler (page/href "order-fulfilment" fps nil)))
+            on-body (:body (GET handler (page/href "order-fulfilment" fps nil) "radar=1"))]
+        (is (not (str/includes? off-body "radar-row")))
+        (is (str/includes? on-body "radar-row"))
+        (is (str/includes? on-body "radar on"))
+        (is (str/includes? on-body "can finish"))
+        (is (str/includes? on-body "can break promise"))
+        (is (str/includes? on-body "no path to finish"))))
+    (testing "radar composes with bthreads and survives reload"
+      (let [both-body (:body (GET handler (page/href "order-fulfilment" fps nil) "bthreads=1&radar=1"))]
+        (is (str/includes? both-body "class=\"drawer\""))
+        (is (str/includes? both-body "radar-row"))
+        (is (str/includes? both-body "?bthreads=1&amp;radar=1"))
+        (is (str/includes? both-body (str (page/href "order-fulfilment" fps {:radar? true}) "\">Close</a>"))))
+      (let [response (handler {:request-method :post
+                               :uri "/p/order-fulfilment/reload"
+                               :headers {"content-type" "application/x-www-form-urlencoded"}
+                               :body (java.io.ByteArrayInputStream.
+                                      (.getBytes "trace=aa04e4e1&bthreads=1&radar=1"))})]
+        (is (= 303 (:status response)))
+        (is (= "/p/order-fulfilment/aa04e4e1?bthreads=1&radar=1"
+               (get-in response [:headers "location"])))))
+    (testing "Jump to dialog lists findings, clean endings, and events with a topbar finding badge"
+      (let [body (:body (GET handler (page/href "order-fulfilment" fps nil)))]
+        (is (str/includes? body "data-dialog=\"jump-dialog\""))
+        (is (str/includes? body "class=\"jump-badge\">1</span>"))
+        (is (str/includes? body "id=\"jump-dialog\""))
+        (is (str/includes? body "Clean endings · 1"))
+        (is (str/includes? body "+3 steps from here"))
+        (is (str/includes? body "+1 step from here"))))))
 
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""

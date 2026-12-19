@@ -65,7 +65,11 @@
 
 (defn- opts-of
   [request]
-  (when (get-in request [:params "bthreads"]) {:bthreads? true}))
+  (let [params (:params request)]
+    (not-empty
+     (cond-> {}
+       (get params "bthreads") (assoc :bthreads? true)
+       (get params "radar") (assoc :radar? true)))))
 
 (defn- unknown-program
   [catalogue id]

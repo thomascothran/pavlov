@@ -20,6 +20,7 @@
   (:require [clojure.repl :as repl]
             [tech.thomascothran.pavlov.bid :as bid]
             [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.model.check :as check]))
 
@@ -84,7 +85,8 @@
     :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block :hot?}
     :out             - node id -> vector of edges leaving it, each
                        {:from :to :event :fingerprint :type :terminal?
-                        :violation? :requested-by}"
+                        :violation? :requested-by}
+    :wayfinding      - precomputed reachability sets and root shortest-path tree"
   [entry]
   (let [config ((:make-config entry))
         lts (graph/->lts (check/assemble-bthreads config)
@@ -98,18 +100,19 @@
                                                        (:invariant-violated event)))
                              :requested-by (vec (sort-by pr-str
                                                          (get-in lts [:nodes from :requests event])))))
-                    (:edges lts))]
-    {:id (program-id entry)
-     :name (:name entry)
-     :description (:description entry)
-     :check-deadlock? (not= false (:check-deadlock? config))
-     :truncated? (boolean (:truncated lts))
-     :root (:root lts)
-     :roles (roles config)
-     :sources (into {}
-                    (keep (fn [[bthread-name v]]
-                            (when-let [source (source-of v)]
-                              [bthread-name source])))
-                    (:sources entry))
-     :nodes (update-vals (:nodes lts) node->bthreads)
-     :out (group-by :from edges)}))
+                    (:edges lts))
+        built {:id (program-id entry)
+               :name (:name entry)
+               :description (:description entry)
+               :check-deadlock? (not= false (:check-deadlock? config))
+               :truncated? (boolean (:truncated lts))
+               :root (:root lts)
+               :roles (roles config)
+               :sources (into {}
+                              (keep (fn [[bthread-name v]]
+                                      (when-let [source (source-of v)]
+                                        [bthread-name source])))
+                              (:sources entry))
+               :nodes (update-vals (:nodes lts) node->bthreads)
+               :out (group-by :from edges)}]
+    (assoc built :wayfinding (wayfinding/build-index built))))

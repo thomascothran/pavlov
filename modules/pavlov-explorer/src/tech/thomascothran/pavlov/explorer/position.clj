@@ -116,11 +116,13 @@
   (let [last-edge (:edge (peek steps))
         seen-at (.indexOf ^java.util.List visited node)
         revisit? (< seen-at (count steps))
+        last-seen-at (when revisit?
+                       (.lastIndexOf ^java.util.List (pop visited) node))
         hot? (boolean (seq promises))
         promise-bthreads (mapv :bthread promises)
         hot-cycle? (and revisit?
                         hot?
-                        (every? #(hot-node? nodes %) (subvec visited seen-at)))]
+                        (every? #(hot-node? nodes %) (subvec visited last-seen-at)))]
     (cond-> []
       stale?
       (conj {:kind :notice
@@ -166,7 +168,7 @@
               {:kind :unfulfilled
                :reason :cycle
                :title "Looping with an unfulfilled promise"
-               :seen-at seen-at
+               :seen-at last-seen-at
                :bthreads promise-bthreads}
               {:kind :revisit
                :title "You have been here before"

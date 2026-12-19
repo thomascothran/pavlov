@@ -5,19 +5,24 @@
   (:require [clojure.pprint :as pprint]
             [clojure.string :as str]
             [dev.onionpancakes.chassis.core :as c]
-            [tech.thomascothran.pavlov.explorer.program :as program]))
+            [tech.thomascothran.pavlov.explorer.program :as program]
+            [tech.thomascothran.pavlov.explorer.wayfinding :as wayfinding]))
 
 ;; ---------------------------------------------------------------------------
 ;; Addresses
 
 (defn href
   "Address of a position: a program id, the fingerprints of the trace, and
-  whether the bthread view is open."
+  optional view toggles (`:bthreads?`, `:radar?`)."
   ([program-id] (href program-id [] nil))
-  ([program-id trace {:keys [bthreads?]}]
-   (str "/p/" program-id
-        (when (seq trace) (str "/" (str/join "." trace)))
-        (when bthreads? "?bthreads=1"))))
+  ([program-id trace {:keys [bthreads? radar?]}]
+   (let [qs (->> [(when bthreads? "bthreads=1")
+                  (when radar? "radar=1")]
+                 (remove nil?)
+                 (str/join "&"))]
+     (str "/p/" program-id
+          (when (seq trace) (str "/" (str/join "." trace)))
+          (when (seq qs) (str "?" qs))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Events and names
@@ -136,6 +141,7 @@
   [:form {:method "post" :action (str "/p/" program-id "/reload")}
    [:input {:type "hidden" :name "trace" :value (str/join "." trace)}]
    (when (:bthreads? opts) [:input {:type "hidden" :name "bthreads" :value "1"}])
+   (when (:radar? opts) [:input {:type "hidden" :name "radar" :value "1"}])
    [:button.btn {:type "submit" :title "Rebuild this program from its current code"}
     "Reload program"]])
 
@@ -215,17 +221,27 @@
                                        (requesters program bthreads) "."))
            text)]]))
 
+(defn- radar-row
+  [program edge]
+  (when-let [badges (seq (wayfinding/radar-badges program edge))]
+    [:div.radar-row
+     (for [{:keys [kind label]} badges]
+       [:span {:class (str "pill radar-" (name kind))} label])]))
+
 (defn- choices
   [program-id program {:keys [choices trace]} opts]
   [:section.panel
-   [:h2 "What can happen next" (when (seq choices) (str " · " (count choices)))]
+   [:h2 "What can happen next"
+    (when (seq choices) (str " · " (count choices)))
+    (when (:radar? opts) [:span.pill.radar-on "radar on"])]
    (if (seq choices)
      (for [{:keys [event type fingerprint requested-by] :as edge} choices]
        [:div.choice-wrap
         [:a.choice {:href (href program-id (conj trace fingerprint) opts)}
          [:span.ev-type (pr-str type)]
          (fields-html edge false)
-         [:div.by "requested by " (requesters program requested-by)]]
+         [:div.by "requested by " (requesters program requested-by)]
+         (when (:radar? opts) (radar-row program edge))]
         [:details.more
          [:summary "details"]
          [:div.edn (pretty event 56)]]])
@@ -369,15 +385,79 @@
            [:button.btn {:type "button" :data-close true} "Close"]]
           [:pre source]]))]]))
 
+(defn- step-distance
+  [{:keys [steps scope here?]}]
+  (cond
+    here? "you are here"
+    (= :here scope) (str "+" steps (if (= 1 steps) " step" " steps") " from here")
+    :else (str steps (if (= 1 steps) " step" " steps") " from start")))
+
+(defn- jump-item
+  [program opts {:keys [kind label detail bthreads trace scope here?] :as dest}]
+  (let [search-text (str/lower-case
+                     (str label " " detail " " (str/join " " (map pr-str bthreads))))
+        inner (list
+               [:div.jump-main
+                [:div.jump-title
+                 [:span {:class (str "pill jump-" (name kind))}
+                  (case kind
+                    :violation "violation"
+                    :unfulfilled "promise"
+                    :stuck "stuck"
+                    :finish "ending"
+                    :event "event")]
+                 [:span {:class (when (#{:event :finish :violation} kind) "mono")} label]]
+                (when (or detail (seq bthreads))
+                  [:div.jump-meta
+                   (when detail [:span.muted detail])
+                   (when (seq bthreads) (list " · " (requesters program bthreads)))])]
+               [:span {:class (str "jump-steps " (if here? "here" (name scope)))}
+                (step-distance dest)])]
+    (if here?
+      [:div.jump-item.is-here {:data-jump-item search-text} inner]
+      [:a.jump-item {:href (href (:id program) trace opts)
+                     :data-jump-item search-text}
+       inner])))
+
+(defn- jump-dialog
+  [program opts {:keys [findings endings events]}]
+  [:dialog.jump {:id "jump-dialog"}
+   [:div.jump-header
+    [:div
+     [:h2 "Jump to"]
+     [:p.muted "Jump straight to the shortest trace for a finding, ending, or event."]]
+    [:button.btn {:type "button" :data-close true} "Close"]]
+   [:input.jump-filter {:type "search"
+                        :data-filter "jump-dialog"
+                        :placeholder "Filter findings, endings, or events..."
+                        :autocomplete "off"}]
+   [:div.jump-sections
+    [:section.jump-group {:data-jump-group true}
+     [:h3 "Findings" (when (seq findings) (str " · " (count findings)))]
+     (if (seq findings)
+       (for [dest findings] (jump-item program opts dest))
+       [:p.dim (if (:truncated? program)
+                 "No rule violations found within the explored limit."
+                 "No problems found in explored states.")])]
+    (when (seq endings)
+      [:section.jump-group {:data-jump-group true}
+       [:h3 "Clean endings" (str " · " (count endings))]
+       (for [dest endings] (jump-item program opts dest))])
+    [:section.jump-group {:data-jump-group true}
+     [:h3 "Events" (when (seq events) (str " · " (count events)))]
+     (if (seq events)
+       (for [dest events] (jump-item program opts dest))
+       [:p.dim "No events were explored."])]]])
+
 (defn- drawer
-  [program {:keys [bthreads trace] :as position}]
+  [program {:keys [bthreads trace] :as position} opts]
   (let [;; bthreads that have finished are no longer at the node; they are
         ;; still listed, with nothing left to do
         bthreads (merge (zipmap (keys (:roles program)) (repeat {})) bthreads)
         by-role (group-by #(role-of program (key %)) bthreads)
         index (zipmap (keys bthreads) (range))]
     [:aside.drawer
-     [:h2 "Bthreads" [:a.btn {:href (href (:id program) trace nil)} "Close"]]
+     [:h2 "Bthreads" [:a.btn {:href (href (:id program) trace (dissoc opts :bthreads?))} "Close"]]
      [:p.muted "What each part of the program is asking for, waiting for and preventing at your position."]
      (for [role program/role-order
            :let [items (sort-by (comp pr-str key) (get by-role role))]
@@ -388,10 +468,12 @@
 
 (defn program
   "The page for one position in a program. `opts` may set `:bthreads?` to show
-  the bthread view."
+  the bthread view and `:radar?` to show reachable outcomes on each choice."
   [program {:keys [steps trace] :as position} opts]
   (let [id (:id program)
-        back? (seq steps)]
+        back? (seq steps)
+        dests (wayfinding/destinations program position)
+        finding-count (count (:findings dests))]
     (shell
      (str (:name program) " · Pavlov Explorer")
      (topbar
@@ -401,6 +483,15 @@
               [:a.btn {:href (href id [] opts)} "Start over"])
         (list [:span.btn.disabled "◀ Step back"]
               [:span.btn.disabled "Start over"]))
+      [:button {:type "button"
+                :class (str "btn" (when (pos? finding-count) " has-findings"))
+                :data-dialog "jump-dialog"}
+       "Jump to"
+       (when (pos? finding-count)
+         [:span.jump-badge finding-count])]
+      [:a {:class (str "btn" (when (:radar? opts) " on"))
+           :href (href id trace (update opts :radar? not))}
+       "Radar"]
       [:button.btn {:type "button" :data-copy true} "Copy link"]
       (reload-form id trace opts)
       [:a {:class (str "btn" (when (:bthreads? opts) " on"))
@@ -417,7 +508,8 @@
          (choices id program position opts)
          (held-back program position)
          (open-promises program position)]]]
-      (when (:bthreads? opts) (drawer program position))])))
+      (when (:bthreads? opts) (drawer program position opts))]
+     (jump-dialog program opts dests))))
 
 (defn failed
   "Shown when a program could not be built from its current code."
