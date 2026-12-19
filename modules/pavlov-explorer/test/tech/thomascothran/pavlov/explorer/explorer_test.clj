@@ -82,7 +82,17 @@
 
 (deftest locate-marks-the-position
   (is (= #{:finished} (kinds (at @orders ["order/placed" ":amount 100" "shipped" "completed"]))))
-  (is (= #{:stuck} (kinds (at @orders ["order/placed" ":amount 50"]))))
+  (let [stuck-hot (at @orders ["order/placed" ":amount 50"])]
+    (is (= #{:unfulfilled} (kinds stuck-hot)))
+    (is (= :stopped (:reason (first (:banners stuck-hot)))))
+    (is (= [:ship-when-paid] (:bthreads (first (:banners stuck-hot))))))
+  (testing "a cold dead end is marked stuck when deadlock checking is on"
+    (let [cold-stuck (program/build
+                      {:id :cold-stuck
+                       :name "Cold stuck"
+                       :description ""
+                       :make-config (fn [] {:bthreads {:a (b/scenario [{:request #{:step}}])}})})]
+      (is (= #{:stuck} (kinds (at cold-stuck [":step"]))))))
   (let [position (at @orders ["order/placed" "declined" "retry"])]
     (is (= #{:revisit} (kinds position)))
     (is (= 1 (:seen-at (first (:banners position))))))
@@ -384,6 +394,164 @@
       (is (str/includes? body ":notify/email"))
       (is (str/includes? body "waiting behind"))
       (is (str/includes? body "unblocked, lower priority")))))
+
+(deftest locate-reports-open-promises
+  (testing "order fulfilment opens a promise on payment and clears it on shipment"
+    (is (empty? (:promises (at @orders []))))
+    (is (empty? (:promises (at @orders ["order/placed"]))))
+    (let [paid (at @orders ["order/placed" ":amount 100"])]
+      (is (= [:ship-when-paid] (map :bthread (:promises paid))))
+      (is (empty? (:banners paid))))
+    (let [shipped (at @orders ["order/placed" ":amount 100" "shipped"])]
+      (is (empty? (:promises shipped)))))
+
+  (testing "premature finish flags an unfulfilled promise, while cooling on terminal finishes cleanly"
+    (let [refund-bug (program/build
+                      {:id :refund-bug
+                       :name "Refund bug"
+                       :description ""
+                       :make-config
+                       (fn []
+                         {:bthreads
+                          {:close (b/scenario [{:request #{:order/cancelled}}
+                                               {:request #{{:type :cancellation/completed
+                                                            :terminal true}}}])
+                           :refund-sla (b/scenario [{:wait-on #{:order/cancelled}}
+                                                    {:wait-on #{:refund/issued}
+                                                     :hot true}])}})})
+          ended (at refund-bug [":order/cancelled" ":cancellation/completed"])
+          [b :as banners] (:banners ended)]
+      (is (= 1 (count banners)))
+      (is (= :unfulfilled (:kind b)))
+      (is (= :finished (:reason b)))
+      (is (= [:refund-sla] (:bthreads b)))
+      (is (= [{:bthread :refund-sla :wait-on [:refund/issued] :request []}]
+             (:promises ended))))
+    (let [clean-exit (program/build
+                      {:id :clean-exit
+                       :name "Clean exit"
+                       :description ""
+                       :make-config
+                       (fn []
+                         {:bthreads
+                          {:finisher (b/scenario [{:request #{:start}}
+                                                  {:request #{{:type :done :terminal true}}
+                                                   :hot true}])}})})]
+      (is (= [:finisher] (map :bthread (:promises (at clean-exit [":start"])))))
+      (let [ended (at clean-exit [":start" ":done"])]
+        (is (empty? (:promises ended)))
+        (is (= #{:finished} (kinds ended))))))
+
+  (testing "open system (:check-deadlock? false) still flags stopping while hot, but stays quiet when cold"
+    (let [open-sys (program/build
+                    {:id :open-sys
+                     :name "Open system"
+                     :description ""
+                     :make-config
+                     (fn []
+                       {:bthreads
+                        {:resolve-funded (b/scenario [{:wait-on #{:deposit/paid}}
+                                                      {:wait-on #{:account/opened :deposit/refunded}
+                                                       :hot true}])}
+                        :environment-bthreads
+                        {:applicant (b/scenario [{:request #{:application/withdrawn :deposit/paid}}])}
+                        :check-deadlock? false})})]
+      (is (= #{:nothing} (kinds (at open-sys [":application/withdrawn"]))))
+      (let [hot-stop (at open-sys [":deposit/paid"])
+            [b] (:banners hot-stop)]
+        (is (= :unfulfilled (:kind b)))
+        (is (= :stopped (:reason b)))
+        (is (= "The program stopped with an unfulfilled promise" (:title b)))
+        (is (= [:resolve-funded] (:bthreads b))))))
+
+  (testing "hot treadmill loop flags an unfulfilled cycle, while a loop passing through cold is a normal revisit"
+    (let [hot-loop (program/build
+                    {:id :hot-loop
+                     :name "Hot loop"
+                     :description ""
+                     :make-config
+                     (fn []
+                       {:bthreads
+                        {:starter (b/scenario [{:request #{:paid}}])
+                         :poller (b/step
+                                  (fn [s ev]
+                                    (case (or s :idle)
+                                      :idle (if (= :paid ev)
+                                              [:poll {:request #{:poll} :hot true}]
+                                              [:idle {:wait-on #{:paid}}])
+                                      :poll [:backordered {:request #{:backordered} :hot true}]
+                                      :backordered [:poll {:request #{:poll} :hot true}])))}})})
+          looped (at hot-loop [":paid" ":poll" ":backordered"])
+          [b] (:banners looped)]
+      (is (= :unfulfilled (:kind b)))
+      (is (= :cycle (:reason b)))
+      (is (= 1 (:seen-at b)))
+      (is (= [:poller] (:bthreads b))))
+    (let [cold-broken (program/build
+                       {:id :cold-broken
+                        :name "Cold broken"
+                        :description ""
+                        :make-config
+                        (fn []
+                          {:bthreads
+                           {:starter (b/scenario [{:request #{:setup}}])
+                            :looper (b/step
+                                     (fn [s ev]
+                                       (case (or s :idle)
+                                         :idle (if (= :setup ev)
+                                                 [:hot {:request #{:ping} :hot true}]
+                                                 [:idle {:wait-on #{:setup}}])
+                                         :hot [:cold {:request #{:pong}}]
+                                         :cold [:hot {:request #{:ping} :hot true}])))}})})
+          looped (at cold-broken [":setup" ":ping" ":pong"])]
+      (is (= #{:revisit} (kinds looped)))
+      (is (= [:looper] (map :bthread (:promises looped))))))
+
+  (testing "a truncated frontier while hot is marked as edge, not unfulfilled"
+    (let [endless-hot (program/build
+                       {:id :endless-hot
+                        :name "Endless hot"
+                        :description ""
+                        :make-config
+                        (fn []
+                          {:bthreads
+                           {:ticker (b/step (fn [s _] [(inc (or s 0))
+                                                       {:request #{{:type :tick :n (inc (or s 0))}}
+                                                        :hot true}]))}
+                           :max-nodes 3})})]
+      (is (= #{:edge} (kinds (at endless-hot [":n 1" ":n 2"])))))))
+
+(deftest open-promises-panel-on-program-page
+  (let [handler (make-handler)]
+    (testing "shown with empty state when cold"
+      (let [{:keys [status body]} (GET handler "/p/order-fulfilment")]
+        (is (= 200 status))
+        (is (str/includes? body "Open promises"))
+        (is (str/includes? body "No open promises."))))
+    (testing "shows active hot promise and drawer hot badge after full payment"
+      (let [fps (trace @orders ["order/placed" ":amount 100"])
+            {:keys [status body]} (GET handler (page/href "order-fulfilment" fps nil) "bthreads=1")]
+        (is (= 200 status))
+        (is (str/includes? body "Open promises · 1"))
+        (is (str/includes? body ":ship-when-paid"))
+        (is (str/includes? body "pill hot\">hot</span>"))))
+    (testing "shows unfulfilled promise banner and broken promise card on partial-payment deadlock"
+      (let [fps (trace @orders ["order/placed" ":amount 50"])
+            {:keys [status body]} (GET handler (page/href "order-fulfilment" fps nil))]
+        (is (= 200 status))
+        (is (str/includes? body "The program is stuck with an unfulfilled promise"))
+        (is (str/includes? body "still had an open promise"))
+        (is (str/includes? body "unfulfilled</span>")))))
+  (testing "a pure {:hot true} bthread is not shown as finished in the Bthreads drawer"
+    (let [handler (make-handler
+                   [{:id :pure-hot
+                     :name "Pure hot"
+                     :description ""
+                     :make-config (fn [] {:bthreads {:obligation (b/scenario [{:hot true}])}})}])
+          {:keys [status body]} (GET handler "/p/pure-hot" "bthreads=1")]
+      (is (= 200 status))
+      (is (str/includes? body "pill hot\">hot</span>"))
+      (is (not (str/includes? body "pill done\">finished</span>"))))))
 
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""

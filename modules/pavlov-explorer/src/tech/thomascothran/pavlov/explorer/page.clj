@@ -189,17 +189,31 @@
     (str "step " k " (" (pr-str (:type (:edge (nth steps (dec k))))) ")")))
 
 (defn- banner
-  [program {:keys [steps trace]} opts {:keys [kind title text seen-at reported-by]}]
-  [:div {:class (str "banner " (name kind))}
-   [:h3 title]
-   [:p (case kind
-         :revisit (list "The program is in the same situation it was in at "
-                        [:a {:href (href (:id program) (subvec trace 0 seen-at) opts)}
-                         (step-name steps seen-at)]
-                        ".")
-         :violation (list "Reported by the safety check "
-                          (requesters program reported-by) ".")
-         text)]])
+  [program {:keys [steps trace]} opts {:keys [kind reason title text seen-at reported-by bthreads]}]
+  (let [last-edge (:edge (peek steps))]
+    [:div {:class (str "banner " (name kind))}
+     [:h3 title]
+     [:p (case kind
+           :revisit (list "The program is in the same situation it was in at "
+                          [:a {:href (href (:id program) (subvec trace 0 seen-at) opts)}
+                           (step-name steps seen-at)]
+                          ".")
+           :violation (list "Reported by the safety check "
+                            (requesters program reported-by) ".")
+           :unfulfilled (case reason
+                          :finished (list (pr-str (:type last-edge))
+                                          " ended the program while "
+                                          (requesters program bthreads)
+                                          " still had an open promise.")
+                          :stopped (list "Nothing can happen next, while "
+                                         (requesters program bthreads)
+                                         " still had an open promise.")
+                          :cycle (list "The program returned to "
+                                       [:a {:href (href (:id program) (subvec trace 0 seen-at) opts)}
+                                        (step-name steps seen-at)]
+                                       " without clearing open promises from "
+                                       (requesters program bthreads) "."))
+           text)]]))
 
 (defn- choices
   [program-id program {:keys [choices trace]} opts]
@@ -297,9 +311,28 @@
              (for [item deferred] (deferred-card program item)))
        [:p.dim "Nothing is being held back."])]))
 
+(defn- open-promises
+  [program {:keys [promises banners]}]
+  (let [broken? (boolean (some #(= :unfulfilled (:kind %)) banners))
+        cls (str "panel promises"
+                 (when (seq promises) " has-promises")
+                 (when broken? " broken"))]
+    [:section {:class cls}
+     [:h2 "Open promises" (when (seq promises) (str " · " (count promises)))]
+     (if (seq promises)
+       (for [{:keys [bthread wait-on request]} promises]
+         [:div {:class (str "promise-item" (when broken? " broken"))}
+          [:div.promise-head
+           (pill (role-of program bthread))
+           [:span.mono (name-html bthread)]
+           [:span {:class (str "pill " (if broken? "blocked" "hot"))}
+            (if broken? "unfulfilled" "hot")]]
+          [:div.promise-wait (blocker-release wait-on request)]])
+       [:p.dim "No open promises."])]))
+
 (defn- bthread-item
-  [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block]} index]
-  (let [finished? (and (empty? request) (empty? wait-on) (empty? block))
+  [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block hot?]} index]
+  (let [finished? (and (empty? request) (empty? wait-on) (empty? block) (not hot?))
         changed? (contains? changed bthread-name)
         role (role-of program bthread-name)
         show-prio? (and (not finished?) (show-priority? role priority))
@@ -312,6 +345,7 @@
       [:div.bt-sum
        (when changed? [:span.pill.changed "changed by last event"])
        (when show-prio? [:span.pill.priority (str "priority " (pr-str priority))])
+       (when hot? [:span.pill.hot "hot"])
        (if finished?
          [:span.pill.done "finished"]
          (str/join " · "
@@ -381,7 +415,8 @@
          (for [b (:banners position)]
            (banner program position opts b))
          (choices id program position opts)
-         (held-back program position)]]]
+         (held-back program position)
+         (open-promises program position)]]]
       (when (:bthreads? opts) (drawer program position))])))
 
 (defn failed

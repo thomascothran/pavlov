@@ -128,8 +128,8 @@ code, pre, .mono { font-family: var(--mono); }
 .banner h3 { margin: 0 0 3px; font-family: var(--head); font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; }
 .banner p { margin: 0; color: var(--muted); font-size: 13px; }
 .banner.finished { border-color: var(--green); } .banner.finished h3 { color: var(--green); }
-.banner.stuck, .banner.violation { border-color: var(--red); background: rgba(159, 5, 25, 0.18); }
-.banner.stuck h3, .banner.violation h3 { color: var(--red); }
+.banner.stuck, .banner.violation, .banner.unfulfilled { border-color: var(--red); background: rgba(159, 5, 25, 0.18); }
+.banner.stuck h3, .banner.violation h3, .banner.unfulfilled h3 { color: var(--red); }
 .banner.nothing, .banner.edge { border-color: var(--dim); } .banner.nothing h3, .banner.edge h3 { color: var(--muted); }
 .banner.revisit, .banner.notice { border-color: var(--amber); } .banner.revisit h3, .banner.notice h3 { color: var(--amber); }
 .banner button.link { color: var(--cyan); text-decoration: underline; }
@@ -241,6 +241,21 @@ p.dim { margin: 0; }
 .blocker-by { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .blocker-wait { font-size: 11px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .blocker-wait .chip { margin: 0; }
+
+/* ---- open promises ---- */
+.promises { margin-top: 20px; }
+.promises > h2::before { background: var(--dim); }
+.promises.has-promises > h2::before { background: var(--amber); }
+.promises.broken > h2::before { background: var(--red); }
+.pill.hot { color: var(--amber); border-color: rgba(255, 209, 102, 0.45); background: rgba(255, 209, 102, 0.1); }
+.promise-item {
+  background: var(--mid); border-left: 2px solid var(--amber);
+  padding: 10px 14px; margin-bottom: 8px;
+}
+.promise-item.broken { border-left-color: var(--red); }
+.promise-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.promise-wait { margin-top: 6px; font-size: 11px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.promise-wait .chip { margin: 0; }
 
 /* ---- bthread view ---- */
 .drawer { top: 49px; }

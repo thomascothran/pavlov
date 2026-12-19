@@ -49,14 +49,15 @@
   [{:keys [bthread->bid saved-bthread-states]}]
   (into {}
         (map (fn [[bthread-name state]]
-               (let [{:keys [priority request wait-on block]}
+               (let [{:keys [priority request wait-on block hot]}
                      (bid/->map (get bthread->bid bthread-name))]
                  [bthread-name
                   {:state state
                    :priority priority
                    :request (set request)
                    :wait-on (set wait-on)
-                   :block (set block)}])))
+                   :block (set block)
+                   :hot? (boolean hot)}])))
         saved-bthread-states))
 
 (defn- source-of
@@ -80,7 +81,7 @@
     :root            - id of the starting node
     :roles           - bthread name -> :rule, :environment or :safety
     :sources         - bthread name -> source text, where available
-    :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block}
+    :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block :hot?}
     :out             - node id -> vector of edges leaving it, each
                        {:from :to :event :fingerprint :type :terminal?
                         :violation? :requested-by}"

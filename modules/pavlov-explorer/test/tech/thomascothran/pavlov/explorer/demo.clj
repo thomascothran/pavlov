@@ -134,7 +134,8 @@
                {:request #{{:type :order/shipped
                             :shipment {:carrier "DHL"
                                        :tracking "JD014600003"
-                                       :to {:city "Porto" :country "PT"}}}}}
+                                       :to {:city "Porto" :country "PT"}}}}
+                :hot true}
                {:request #{{:type :order/completed :terminal true}}}]))
 
 (defn make-hold-part-paid-orders-bthread

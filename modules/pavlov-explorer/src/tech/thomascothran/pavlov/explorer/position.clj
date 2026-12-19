@@ -90,10 +90,37 @@
     {:blocked (vec (sort-by sort-key blocked))
      :deferred (vec (sort-by sort-key deferred))}))
 
+(defn- open-promises
+  "Active bthreads at `now` whose current bid is hot (`:hot true`).
+
+  Returns a vector sorted by printed bthread name, each:
+    :bthread - bthread name
+    :wait-on - sorted vector of event types it is waiting for
+    :request - sorted vector of events it is requesting"
+  [now]
+  (->> now
+       (keep (fn [[bthread-name {:keys [hot? wait-on request]}]]
+               (when hot?
+                 {:bthread bthread-name
+                  :wait-on (vec (sort-by pr-str wait-on))
+                  :request (vec (sort-by pr-str request))})))
+       (sort-by (comp pr-str :bthread))
+       vec))
+
+(defn- hot-node?
+  [nodes node-id]
+  (boolean (some :hot? (vals (get nodes node-id)))))
+
 (defn- banners
-  [{:keys [check-deadlock? truncated?]} {:keys [stale? steps node choices visited]}]
+  [{:keys [check-deadlock? truncated? nodes]} {:keys [stale? steps node choices visited promises]}]
   (let [last-edge (:edge (peek steps))
-        seen-at (.indexOf ^java.util.List visited node)]
+        seen-at (.indexOf ^java.util.List visited node)
+        revisit? (< seen-at (count steps))
+        hot? (boolean (seq promises))
+        promise-bthreads (mapv :bthread promises)
+        hot-cycle? (and revisit?
+                        hot?
+                        (every? #(hot-node? nodes %) (subvec visited seen-at)))]
     (cond-> []
       stale?
       (conj {:kind :notice
@@ -106,16 +133,27 @@
              :reported-by (:requested-by last-edge)})
 
       (:terminal? last-edge)
-      (conj {:kind :finished
-             :title "The program has finished"
-             :text (str (pr-str (:type last-edge))
-                        " ended the program. There are no further choices.")})
+      (conj (if hot?
+              {:kind :unfulfilled
+               :reason :finished
+               :title "The program finished with an unfulfilled promise"
+               :bthreads promise-bthreads}
+              {:kind :finished
+               :title "The program has finished"
+               :text (str (pr-str (:type last-edge))
+                          " ended the program. There are no further choices.")}))
 
       (and (not (:terminal? last-edge)) (empty? choices))
       (conj (cond
               truncated? {:kind :edge
                           :title "The program was only explored this far"
                           :text "Nothing is known beyond this point."}
+              hot? {:kind :unfulfilled
+                    :reason :stopped
+                    :title (if check-deadlock?
+                             "The program is stuck with an unfulfilled promise"
+                             "The program stopped with an unfulfilled promise")
+                    :bthreads promise-bthreads}
               check-deadlock? {:kind :stuck
                                :title "The program is stuck here"
                                :text "Nothing can happen next, and the program has not finished."}
@@ -123,10 +161,16 @@
                      :title "Nothing more can happen here"
                      :text "There are no further choices."}))
 
-      (< seen-at (count steps))
-      (conj {:kind :revisit
-             :title "You have been here before"
-             :seen-at seen-at}))))
+      revisit?
+      (conj (if hot-cycle?
+              {:kind :unfulfilled
+               :reason :cycle
+               :title "Looping with an unfulfilled promise"
+               :seen-at seen-at
+               :bthreads promise-bthreads}
+              {:kind :revisit
+               :title "You have been here before"
+               :seen-at seen-at})))))
 
 (defn locate
   "Follow `fingerprints` from the start of `program`.
@@ -144,6 +188,8 @@
                 {:event :type :requested-by :blocked-by}
     :deferred - unblocked requested events deferred by selection priority, each
                 {:event :type :requested-by :deferred-by}
+    :promises - active bthreads holding a hot bid (`:hot true`), each
+                {:bthread :wait-on :request}
     :stale?   - true when the address named a step the program cannot take
     :bthreads - bthread name -> what it is doing at the current node
     :changed  - names of bthreads the last event changed
@@ -171,6 +217,7 @@
                   :choices choices
                   :blocked blocked
                   :deferred deferred
+                  :promises (open-promises now)
                   :stale? stale?
                   :visited (into [root] (map (comp :to :edge)) steps)
                   :bthreads now

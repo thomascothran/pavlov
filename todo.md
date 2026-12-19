@@ -15,8 +15,8 @@ Items are ordered chronologically so that:
 - **[x] 1b. Priority-deferred requests (second pass):** Derived via the representation-independent 3-way partition (`active requests = choices ⊔ blocked ⊔ deferred`), so it works without coupling Explorer to how Pavlov encodes priority (ordered vectors today, or numeric default-`0` priorities in the future). Surfaces unblocked requests that did not win selection alongside the higher-priority bthreads or same-bthread requests ahead of them.
 - **Why first:** Zero new graph algorithms or external dependencies (`:requests`, `:blocks`, `:waits`, and `:bthreads-by-priority` already exist in `graph/->lts`). Immediately makes BP's defining mechanic—negative causality—visceral and explains deadlocks without opening Clojure code.
 
-### 2. [ ] Show Open Promises (Hot-State Liveness)
-- **What:** Surface active `{:hot true}` bids on the current position in plain words (e.g., *"Open promise: `await-payment` is waiting for `:payment` before the program can finish"*), clearing when satisfied and flagging red if the trace finishes, gets stuck, or loops while hot.
+### 2. [x] Show Open Promises (Hot-State Liveness)
+- **What:** Surface active `{:hot true}` bids on the current position in an always-visible **Open promises** panel (with a `hot` badge in the Bthreads drawer), and upgrade position banners to catch all three hot-state liveness failures (premature finish, stopping/getting stuck while hot, and uninterrupted hot revisit loops). Also added a post-payment `:hot true` shipping obligation to `Order fulfilment` in `demo.clj`.
 - **Why here:** Tiny delta right alongside Item 1; `->lts` already tracks `:hot` and `:bthread->bid`. Completes the local picture of "what can happen, what is held back, and what is owed."
 
 ### 3. [ ] "Take Me To..." Wayfinding & Opt-In Outcome Radar
