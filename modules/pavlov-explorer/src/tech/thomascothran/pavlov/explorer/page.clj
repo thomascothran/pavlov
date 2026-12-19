@@ -231,6 +231,42 @@
          (not= ##Inf priority)
          (not (zero? priority)))))
 
+(defn- blocker-release
+  [wait-on request]
+  (if (and (empty? wait-on) (empty? request))
+    [:span.dim "waiting for nothing"]
+    (interpose
+     [:span.dim " · "]
+     (remove nil?
+             [(when (seq wait-on)
+                (list [:span.muted "waiting for "] (chips wait-on "wait")))
+              (when (seq request)
+                (list [:span.muted "requesting "] (chips request "req")))]))))
+
+(defn- held-back
+  [program {:keys [blocked]}]
+  [:section.panel.held-back
+   [:h2 "What is being held back" (when (seq blocked) (str " · " (count blocked)))]
+   (if (seq blocked)
+     (for [{:keys [event type requested-by blocked-by] :as item} blocked]
+       (let [n (count blocked-by)]
+         [:div.choice-wrap
+          [:div.held-item
+           [:div.held-head
+            [:span.ev-type (pr-str type)]
+            [:span.pill.blocked (str "blocked by " n)]]
+           (fields-html item false)
+           [:div.by "requested by " (requesters program requested-by)]
+           [:ul.blockers
+            (for [{:keys [bthread wait-on request]} blocked-by]
+              [:li.blocker
+               [:div.blocker-by (pill (role-of program bthread)) " " [:span.mono (name-html bthread)]]
+               [:div.blocker-wait (blocker-release wait-on request)]])]]
+          [:details.more
+           [:summary "details"]
+           [:div.edn (pretty event 56)]]]))
+     [:p.dim "Nothing is being held back."])])
+
 (defn- bthread-item
   [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block]} index]
   (let [finished? (and (empty? request) (empty? wait-on) (empty? block))
@@ -314,7 +350,8 @@
          (here-card program position)
          (for [b (:banners position)]
            (banner program position opts b))
-         (choices id program position opts)]]]
+         (choices id program position opts)
+         (held-back program position)]]]
       (when (:bthreads? opts) (drawer program position))])))
 
 (defn failed

@@ -184,6 +184,116 @@
     (GET handler "/p/counted")
     (is (= 2 @!builds))))
 
+(deftest locate-reports-blocked-requests
+  (testing "account opening shows both compliance blockers on :initial-deposit-requested"
+    (let [blocked (:blocked (at @accounts []))]
+      (is (= 1 (count blocked)))
+      (is (= {:event :initial-deposit-requested
+              :type :initial-deposit-requested
+              :requested-by [:bank/request-initial-deposit]
+              :blocked-by [{:bthread :bank/block-deposit-until-cip-verified
+                            :wait-on [:cip-verified]
+                            :request []}
+                           {:bthread :bank/block-opening-until-ofac-cleared
+                            :wait-on [:ofac-clear]
+                            :request []}]}
+             (first blocked)))))
+
+  (testing "order fulfilment explains the partial-payment deadlock and clears on full payment"
+    (is (empty? (:blocked (at @orders []))))
+    (is (empty? (:blocked (at @orders ["order/placed" ":amount 100"]))))
+    (let [[held :as blocked] (:blocked (at @orders ["order/placed" ":amount 50"]))]
+      (is (= 1 (count blocked)))
+      (is (= :order/shipped (:type held)))
+      (is (= "DHL" (get-in held [:event :shipment :carrier])))
+      (is (= [:ship-when-paid] (:requested-by held)))
+      (is (= [{:bthread :hold-part-paid-orders
+               :wait-on []
+               :request []}]
+             (:blocked-by held)))))
+
+  (testing "a two-lock gate unlocks step by step until the request becomes a choice"
+    (let [gate (program/build
+                {:id :gate
+                 :name "Gate"
+                 :description ""
+                 :make-config
+                 (fn []
+                   {:bthreads
+                    {:ask (b/scenario [{:request #{:deposit}}])
+                     :lock-a (b/scenario [{:block #{:deposit} :wait-on #{:a-ok}}])
+                     :lock-b (b/scenario [{:block #{:deposit} :wait-on #{:b-ok}}])
+                     :quiet-lock (b/scenario [{:block #{:never-requested} :wait-on #{:never}}])}
+                    :environment-bthreads
+                    {:env-a (b/scenario [{:request #{:a-ok}}])
+                     :env-b (b/scenario [{:request #{:b-ok}}])}})})]
+      (is (= [:lock-a :lock-b]
+             (map :bthread (:blocked-by (first (:blocked (at gate [])))))
+             ) "quiet blocks on unrequested events are omitted")
+      (is (= [:lock-b]
+             (map :bthread (:blocked-by (first (:blocked (at gate [":a-ok"])))))))
+      (let [unlocked (at gate [":a-ok" ":b-ok"])]
+        (is (empty? (:blocked unlocked)))
+        (is (= [:deposit] (map :type (:choices unlocked)))))))
+
+  (testing "same type with different data stays separate, map blocks match by type, and terminal clears held-back"
+    (let [prog (program/build
+                {:id :edge-cases
+                 :name "Edge cases"
+                 :description ""
+                 :make-config
+                 (fn []
+                   {:bthreads
+                    {:req-1 (b/scenario [{:request #{{:type :pay :amount 10}}}])
+                     :req-2 (b/scenario [{:request #{{:type :pay :amount 20}}}])
+                     :req-1-dup (b/scenario [{:request #{{:type :pay :amount 10}}}])
+                     :blocker (b/scenario [{:block #{{:type :pay :amount 999}}
+                                            :request #{{:type :done :terminal true}}}])}})})
+          start (at prog [])]
+      (is (= 2 (count (:blocked start))))
+      (is (= [{:event {:type :pay :amount 10}
+               :type :pay
+               :requested-by [:req-1 :req-1-dup]
+               :blocked-by [{:bthread :blocker
+                             :wait-on []
+                             :request [{:type :done :terminal true}]}]}
+              {:event {:type :pay :amount 20}
+               :type :pay
+               :requested-by [:req-2]
+               :blocked-by [{:bthread :blocker
+                             :wait-on []
+                             :request [{:type :done :terminal true}]}]}]
+             (:blocked start)))
+      (is (empty? (:blocked (at prog [":done"])))
+          "nothing is held back once a terminal event ends the program"))))
+
+(deftest held-back-panel-on-program-page
+  (let [handler (make-handler)]
+    (testing "shown with empty state when nothing is blocked"
+      (let [{:keys [status body]} (GET handler "/p/order-fulfilment")]
+        (is (= 200 status))
+        (is (str/includes? body "What is being held back"))
+        (is (str/includes? body "Nothing is being held back."))))
+    (testing "shows multiple blockers and what each waits for"
+      (let [{:keys [status body]} (GET handler "/p/account-opening")]
+        (is (= 200 status))
+        (is (str/includes? body "What is being held back · 1"))
+        (is (str/includes? body ":initial-deposit-requested"))
+        (is (str/includes? body "blocked by 2"))
+        (is (str/includes? body "block-deposit-until-cip-verified"))
+        (is (str/includes? body "waiting for "))
+        (is (str/includes? body ":cip-verified"))
+        (is (str/includes? body ":ofac-clear"))))
+    (testing "shows permanent holds on a stuck position"
+      (let [fps (trace @orders ["order/placed" ":amount 50"])
+            {:keys [status body]} (GET handler (page/href "order-fulfilment" fps nil))]
+        (is (= 200 status))
+        (is (str/includes? body "What is being held back · 1"))
+        (is (str/includes? body ":order/shipped"))
+        (is (str/includes? body "blocked by 1"))
+        (is (str/includes? body ":hold-part-paid-orders"))
+        (is (str/includes? body "waiting for nothing"))))))
+
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""
                                 :make-config (fn [] (throw (ex-info "no such rule" {})))}])

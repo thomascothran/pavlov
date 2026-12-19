@@ -222,6 +222,22 @@ summary::-webkit-details-marker { display: none; }
 .more[open] > summary { color: var(--cyan); }
 p.dim { margin: 0; }
 
+/* ---- held back ---- */
+.held-back { margin-top: 20px; }
+.held-back > h2::before { background: var(--red); }
+.pill.blocked { color: var(--red); border-color: rgba(255, 113, 108, 0.45); background: rgba(255, 113, 108, 0.1); }
+.held-item {
+  background: var(--mid); border-left: 2px solid var(--red);
+  padding: 12px 14px; margin-bottom: 8px;
+}
+.held-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-right: 72px; }
+.held-item .by { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.blockers { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid rgba(72, 72, 71, 0.4); display: flex; flex-direction: column; gap: 6px; }
+.blocker { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
+.blocker-by { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.blocker-wait { font-size: 11px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.blocker-wait .chip { margin: 0; }
+
 /* ---- bthread view ---- */
 .drawer { top: 49px; }
 .drawer h2 .btn { margin-left: auto; }

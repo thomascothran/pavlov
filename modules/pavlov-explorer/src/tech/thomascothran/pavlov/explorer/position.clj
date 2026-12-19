@@ -1,5 +1,52 @@
 (ns tech.thomascothran.pavlov.explorer.position
-  "Where a user is in a program, worked out from the trace in a page address.")
+  "Where a user is in a program, worked out from the trace in a page address."
+  (:require [tech.thomascothran.pavlov.event :as e]))
+
+(defn- blocked-requests
+  "Active requests at `now` whose event type is blocked by at least one active
+  bthread.
+
+  Returns a vector sorted by type and printed event, each:
+    :event        - the requested event
+    :type         - its event type
+    :requested-by - sorted vector of bthread names requesting this event
+    :blocked-by   - sorted vector of {:bthread :wait-on :request} for each
+                    bthread currently blocking `:type`"
+  [now]
+  (let [type->blockers
+        (-> (reduce-kv
+             (fn [acc bthread-name {:keys [block wait-on request]}]
+               (let [blocker {:bthread bthread-name
+                              :wait-on (vec (sort-by pr-str wait-on))
+                              :request (vec (sort-by pr-str request))}]
+                 (reduce (fn [m blocked-entry]
+                           (assoc-in m [(e/type blocked-entry) bthread-name] blocker))
+                         acc
+                         block)))
+             {}
+             now)
+            (update-vals (fn [by-name]
+                           (vec (sort-by (comp pr-str :bthread) (vals by-name))))))
+        event->requesters
+        (reduce-kv
+         (fn [acc bthread-name {:keys [request]}]
+           (reduce (fn [m event]
+                     (if (contains? type->blockers (e/type event))
+                       (update m event (fnil conj #{}) bthread-name)
+                       m))
+                   acc
+                   request))
+         {}
+         now)]
+    (->> event->requesters
+         (map (fn [[event requesters]]
+                (let [t (e/type event)]
+                  {:event event
+                   :type t
+                   :requested-by (vec (sort-by pr-str requesters))
+                   :blocked-by (get type->blockers t)})))
+         (sort-by (juxt (comp pr-str :type) (comp pr-str :event)))
+         vec)))
 
 (defn- banners
   [{:keys [check-deadlock? truncated?]} {:keys [stale? steps node choices visited]}]
@@ -51,6 +98,8 @@
     :trace    - fingerprints of the steps actually taken
     :node     - id of the current node
     :choices  - edges that can be chosen next
+    :blocked  - requested events currently blocked, each
+                {:event :type :requested-by :blocked-by}
     :stale?   - true when the address named a step the program cannot take
     :bthreads - bthread name -> what it is doing at the current node
     :changed  - names of bthreads the last event changed
@@ -66,11 +115,15 @@
                 [steps node true]))
             [steps node false]))
         now (get nodes node)
-        before (some->> (peek steps) :edge :from (get nodes))
+        last-edge (:edge (peek steps))
+        before (some->> last-edge :from (get nodes))
         position {:steps steps
                   :trace (mapv (comp :fingerprint :edge) steps)
                   :node node
                   :choices (get out node [])
+                  :blocked (if (:terminal? last-edge)
+                             []
+                             (blocked-requests now))
                   :stale? stale?
                   :visited (into [root] (map (comp :to :edge)) steps)
                   :bthreads now
