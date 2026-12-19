@@ -2,17 +2,33 @@
   "Where a user is in a program, worked out from the trace in a page address."
   (:require [tech.thomascothran.pavlov.event :as e]))
 
-(defn- blocked-requests
-  "Active requests at `now` whose event type is blocked by at least one active
-  bthread.
+(defn- held-back-requests
+  "Partition active requests at `now` that did not appear in `choices` into
+  `:blocked` and `:deferred`.
 
-  Returns a vector sorted by type and printed event, each:
+  This derives priority deferral purely from what Pavlov's event selection
+  already chose (`choices`), without inspecting how priority is represented:
+  at any non-terminal state where normal selection chose at least one active
+  request, an active request that is neither chosen nor blocked was deferred
+  by selection priority.
+
+  Returns {:blocked [...] :deferred [...]}.
+
+  Each `:blocked` entry:
     :event        - the requested event
     :type         - its event type
     :requested-by - sorted vector of bthread names requesting this event
     :blocked-by   - sorted vector of {:bthread :wait-on :request} for each
-                    bthread currently blocking `:type`"
-  [now]
+                    bthread currently blocking `:type`
+
+  Each `:deferred` entry:
+    :event        - the requested event
+    :type         - its event type
+    :requested-by - sorted vector of bthread names requesting this event
+    :deferred-by  - {:bthreads [...] :same-bthread-events [...]} naming the
+                    higher-priority bthreads and/or same-bthread requests
+                    currently ahead of it in `choices`"
+  [now choices]
   (let [type->blockers
         (-> (reduce-kv
              (fn [acc bthread-name {:keys [block wait-on request]}]
@@ -31,22 +47,48 @@
         (reduce-kv
          (fn [acc bthread-name {:keys [request]}]
            (reduce (fn [m event]
-                     (if (contains? type->blockers (e/type event))
-                       (update m event (fnil conj #{}) bthread-name)
-                       m))
+                     (update m event (fnil conj #{}) bthread-name))
                    acc
                    request))
          {}
-         now)]
-    (->> event->requesters
-         (map (fn [[event requesters]]
-                (let [t (e/type event)]
-                  {:event event
-                   :type t
-                   :requested-by (vec (sort-by pr-str requesters))
-                   :blocked-by (get type->blockers t)})))
-         (sort-by (juxt (comp pr-str :type) (comp pr-str :event)))
-         vec)))
+         now)
+        chosen-events (into #{} (map :event) choices)
+        normal-selection? (boolean (some #(contains? event->requesters %) chosen-events))
+        winning-bthreads (into #{} (mapcat :requested-by) choices)
+        sort-key (juxt (comp pr-str :type) (comp pr-str :event))
+        {:keys [blocked deferred]}
+        (reduce-kv
+         (fn [acc event requesters]
+           (if (contains? chosen-events event)
+             acc
+             (let [t (e/type event)]
+               (cond
+                 (contains? type->blockers t)
+                 (update acc :blocked conj
+                         {:event event
+                          :type t
+                          :requested-by (vec (sort-by pr-str requesters))
+                          :blocked-by (get type->blockers t)})
+
+                 normal-selection?
+                 (let [ahead-bthreads (vec (sort-by pr-str (remove requesters winning-bthreads)))
+                       same-bt-events (vec (sort-by pr-str
+                                                    (keep (fn [c]
+                                                            (when (some requesters (:requested-by c))
+                                                              (:event c)))
+                                                          choices)))]
+                   (update acc :deferred conj
+                           {:event event
+                            :type t
+                            :requested-by (vec (sort-by pr-str requesters))
+                            :deferred-by {:bthreads ahead-bthreads
+                                          :same-bthread-events same-bt-events}}))
+
+                 :else acc))))
+         {:blocked [] :deferred []}
+         event->requesters)]
+    {:blocked (vec (sort-by sort-key blocked))
+     :deferred (vec (sort-by sort-key deferred))}))
 
 (defn- banners
   [{:keys [check-deadlock? truncated?]} {:keys [stale? steps node choices visited]}]
@@ -100,6 +142,8 @@
     :choices  - edges that can be chosen next
     :blocked  - requested events currently blocked, each
                 {:event :type :requested-by :blocked-by}
+    :deferred - unblocked requested events deferred by selection priority, each
+                {:event :type :requested-by :deferred-by}
     :stale?   - true when the address named a step the program cannot take
     :bthreads - bthread name -> what it is doing at the current node
     :changed  - names of bthreads the last event changed
@@ -115,15 +159,18 @@
                 [steps node true]))
             [steps node false]))
         now (get nodes node)
+        choices (get out node [])
         last-edge (:edge (peek steps))
         before (some->> last-edge :from (get nodes))
+        {:keys [blocked deferred]} (if (:terminal? last-edge)
+                                     {:blocked [] :deferred []}
+                                     (held-back-requests now choices))
         position {:steps steps
                   :trace (mapv (comp :fingerprint :edge) steps)
                   :node node
-                  :choices (get out node [])
-                  :blocked (if (:terminal? last-edge)
-                             []
-                             (blocked-requests now))
+                  :choices choices
+                  :blocked blocked
+                  :deferred deferred
                   :stale? stale?
                   :visited (into [root] (map (comp :to :edge)) steps)
                   :bthreads now

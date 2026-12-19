@@ -243,29 +243,59 @@
               (when (seq request)
                 (list [:span.muted "requesting "] (chips request "req")))]))))
 
+(defn- blocked-card
+  [program {:keys [event type requested-by blocked-by] :as item}]
+  [:div.choice-wrap
+   [:div.held-item
+    [:div.held-head
+     [:span.ev-type (pr-str type)]
+     [:span.pill.blocked (str "blocked by " (count blocked-by))]]
+    (fields-html item false)
+    [:div.by "requested by " (requesters program requested-by)]
+    [:ul.blockers
+     (for [{:keys [bthread wait-on request]} blocked-by]
+       [:li.blocker
+        [:div.blocker-by (pill (role-of program bthread)) " " [:span.mono (name-html bthread)]]
+        [:div.blocker-wait (blocker-release wait-on request)]])]]
+   [:details.more
+    [:summary "details"]
+    [:div.edn (pretty event 56)]]])
+
+(defn- deferred-card
+  [program {:keys [event type requested-by deferred-by] :as item}]
+  (let [{:keys [bthreads same-bthread-events]} deferred-by]
+    [:div.choice-wrap
+     [:div.held-item.deferred
+      [:div.held-head
+       [:span.ev-type (pr-str type)]
+       [:span.pill.deferred "deferred by priority"]]
+      (fields-html item false)
+      [:div.by "requested by " (requesters program requested-by)]
+      [:ul.blockers
+       (when (seq same-bthread-events)
+         [:li.blocker
+          [:div.blocker-by [:span.muted "waiting behind higher-priority request"]]
+          [:div.blocker-wait (chips same-bthread-events "req")]])
+       (when (seq bthreads)
+         [:li.blocker
+          [:div.blocker-by [:span.muted "waiting behind"] (requesters program bthreads)]
+          [:div.blocker-wait [:span.dim "unblocked, lower priority"]]])]]
+     [:details.more
+      [:summary "details"]
+      [:div.edn (pretty event 56)]]]))
+
 (defn- held-back
-  [program {:keys [blocked]}]
-  [:section.panel.held-back
-   [:h2 "What is being held back" (when (seq blocked) (str " · " (count blocked)))]
-   (if (seq blocked)
-     (for [{:keys [event type requested-by blocked-by] :as item} blocked]
-       (let [n (count blocked-by)]
-         [:div.choice-wrap
-          [:div.held-item
-           [:div.held-head
-            [:span.ev-type (pr-str type)]
-            [:span.pill.blocked (str "blocked by " n)]]
-           (fields-html item false)
-           [:div.by "requested by " (requesters program requested-by)]
-           [:ul.blockers
-            (for [{:keys [bthread wait-on request]} blocked-by]
-              [:li.blocker
-               [:div.blocker-by (pill (role-of program bthread)) " " [:span.mono (name-html bthread)]]
-               [:div.blocker-wait (blocker-release wait-on request)]])]]
-          [:details.more
-           [:summary "details"]
-           [:div.edn (pretty event 56)]]]))
-     [:p.dim "Nothing is being held back."])])
+  [program {:keys [blocked deferred]}]
+  (let [total (+ (count blocked) (count deferred))
+        cls (str "panel held-back"
+                 (when (seq blocked) " has-blocked")
+                 (when (seq deferred) " has-deferred"))]
+    [:section {:class cls}
+     [:h2 "What is being held back" (when (pos? total) (str " · " total))]
+     (if (pos? total)
+       (list (for [item blocked] (blocked-card program item))
+             (for [item deferred] (deferred-card program item)))
+       [:p.dim "Nothing is being held back."])]))
 
 (defn- bthread-item
   [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block]} index]

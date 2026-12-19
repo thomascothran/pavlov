@@ -12,7 +12,7 @@ Items are ordered chronologically so that:
 
 ### 1. See What Is Being Held Back (Blocked & Priority-Deferred Requests)
 - **[x] 1a. Blocked requests (first pass):** Right below **What can happen next** in Explorer, always show a **What is being held back** panel (with an empty state when nothing is held back). List every active request whose event type is currently blocked, who requested it, every bthread blocking it, and what each blocker is waiting for (or requesting, or *"waiting for nothing"* on a permanent hold).
-- **[ ] 1b. Priority-deferred requests (second pass):** When bthreads or a bid's requests are priority-ordered, also surface unblocked requests that are waiting behind a higher-priority request.
+- **[x] 1b. Priority-deferred requests (second pass):** Derived via the representation-independent 3-way partition (`active requests = choices ⊔ blocked ⊔ deferred`), so it works without coupling Explorer to how Pavlov encodes priority (ordered vectors today, or numeric default-`0` priorities in the future). Surfaces unblocked requests that did not win selection alongside the higher-priority bthreads or same-bthread requests ahead of them.
 - **Why first:** Zero new graph algorithms or external dependencies (`:requests`, `:blocks`, `:waits`, and `:bthreads-by-priority` already exist in `graph/->lts`). Immediately makes BP's defining mechanic—negative causality—visceral and explains deadlocks without opening Clojure code.
 
 ### 2. [ ] Show Open Promises (Hot-State Liveness)

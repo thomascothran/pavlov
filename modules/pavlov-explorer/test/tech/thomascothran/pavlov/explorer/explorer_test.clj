@@ -267,6 +267,75 @@
       (is (empty? (:blocked (at prog [":done"])))
           "nothing is held back once a terminal event ends the program"))))
 
+(deftest locate-reports-deferred-requests
+  (testing "unordered demo programs have no priority-deferred requests, including at truncated edges"
+    (is (empty? (:deferred (at @orders []))))
+    (is (empty? (:deferred (at @orders ["order/placed" ":amount 50"]))))
+    (is (empty? (:deferred (at @accounts []))))
+    (is (empty? (:deferred (at @tickets [":number 1" ":number 2" ":number 3"
+                                         "escalated" ":number 4"])))))
+
+  (testing "ordered bthreads defer lower-priority unblocked requests behind the winner"
+    (let [prog (program/build
+                {:id :alerts
+                 :name "Alerts"
+                 :description ""
+                 :make-config
+                 (fn []
+                   {:bthreads
+                    [[:urgent-push (b/scenario [{:request #{:notify/push}}])]
+                     [:email-digest (b/scenario [{:request #{:notify/email}}])]
+                     [:blocked-low (b/scenario [{:request #{:notify/sms}}])]
+                     [:block-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])]]})})
+          start (at prog [])]
+      (is (= [:notify/push] (map :type (:choices start))))
+      (is (= [:notify/sms] (map :type (:blocked start)))
+          "a request that is both blocked and lower priority is reported as blocked, not deferred")
+      (is (= [{:event :notify/email
+               :type :notify/email
+               :requested-by [:email-digest]
+               :deferred-by {:bthreads [:urgent-push]
+                             :same-bthread-events []}}]
+             (:deferred start)))
+      (let [after-push (at prog [":notify/push"])]
+        (is (= [:notify/email] (map :type (:choices after-push))))
+        (is (empty? (:deferred after-push))))))
+
+  (testing "ordered request vector inside one bthread defers lower-priority requests behind the same bthread's choice"
+    (let [prog (program/build
+                {:id :fallback
+                 :name "Fallback"
+                 :description ""
+                 :make-config
+                 (fn []
+                   {:bthreads
+                    {:charge (b/scenario [{:request [:charge/primary :charge/backup]}])}})})
+          start (at prog [])]
+      (is (= [:charge/primary] (map :type (:choices start))))
+      (is (empty? (:blocked start)))
+      (is (= [{:event :charge/backup
+               :type :charge/backup
+               :requested-by [:charge]
+               :deferred-by {:bthreads []
+                             :same-bthread-events [:charge/primary]}}]
+             (:deferred start)))))
+
+  (testing "a reused-bthread-instance error state does not misreport active requests as deferred"
+    (let [child (b/scenario [{:request #{:child/step}}])
+          prog (program/build
+                {:id :bad-spawn
+                 :name "Bad spawn"
+                 :description ""
+                 :make-config
+                 (fn []
+                   {:bthreads
+                    {:spawner-1 (b/scenario [{:request #{:other}
+                                              :bthreads {:c1 child :c2 child}}])}})})
+          start (at prog [])]
+      (is (= [:tech.thomascothran.pavlov.bthread/reused-bthread-instance]
+             (map :type (:choices start))))
+      (is (empty? (:deferred start))))))
+
 (deftest held-back-panel-on-program-page
   (let [handler (make-handler)]
     (testing "shown with empty state when nothing is blocked"
@@ -292,7 +361,29 @@
         (is (str/includes? body ":order/shipped"))
         (is (str/includes? body "blocked by 1"))
         (is (str/includes? body ":hold-part-paid-orders"))
-        (is (str/includes? body "waiting for nothing"))))))
+        (is (str/includes? body "waiting for nothing")))))
+  (testing "shows priority-deferred requests alongside blocked requests"
+    (let [handler (make-handler
+                   [{:id :prioritized
+                     :name "Prioritized"
+                     :description ""
+                     :make-config
+                     (fn []
+                       {:bthreads
+                        [[:urgent-push (b/scenario [{:request [:notify/push :notify/push-fallback]}])]
+                         [:email-digest (b/scenario [{:request #{:notify/email}}])]
+                         [:blocked-sms (b/scenario [{:request #{:notify/sms}}])]
+                         [:no-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])]]})}])
+          {:keys [status body]} (GET handler "/p/prioritized")]
+      (is (= 200 status))
+      (is (str/includes? body "What is being held back · 3"))
+      (is (str/includes? body "blocked by 1"))
+      (is (str/includes? body "deferred by priority"))
+      (is (str/includes? body ":notify/push-fallback"))
+      (is (str/includes? body "waiting behind higher-priority request"))
+      (is (str/includes? body ":notify/email"))
+      (is (str/includes? body "waiting behind"))
+      (is (str/includes? body "unblocked, lower priority")))))
 
 (deftest a-program-that-cannot-be-built
   (let [handler (make-handler [{:id "broken" :name "Broken" :description ""
