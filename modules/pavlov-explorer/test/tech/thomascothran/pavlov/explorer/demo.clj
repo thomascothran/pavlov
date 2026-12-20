@@ -134,7 +134,8 @@
                {:request #{{:type :order/shipped
                             :shipment {:carrier "DHL"
                                        :tracking "JD014600003"
-                                       :to {:city "Porto" :country "PT"}}}}}
+                                       :to {:city "Porto" :country "PT"}}}}
+                :hot true}
                {:request #{{:type :order/completed :terminal true}}}]))
 
 (defn make-hold-part-paid-orders-bthread
@@ -170,6 +171,144 @@
          [n {:wait-on #{:ticket/opened}}])))))
 
 ;; ---------------------------------------------------------------------------
+;; Wire transfer approvals: two-lock gate that unlocks step by step, with a
+;; passing dual-approval safety check that breaks if you mute a guardrail.
+
+(defn make-release-wire-bthread
+  []
+  (b/scenario [{:request #{{:type :wire/released
+                            :wire {:id "wire-8841"
+                                   :amount 50000
+                                   :currency "USD"
+                                   :to "Meridian Logistics"}}}}
+               {:request #{{:type :wire/completed :terminal true}}}]))
+
+(defn make-require-manager-approval-bthread
+  []
+  (b/scenario [{:block #{:wire/released}
+                :wait-on #{:manager/approved}}]))
+
+(defn make-require-compliance-approval-bthread
+  []
+  (b/scenario [{:block #{:wire/released}
+                :wait-on #{:compliance/approved}}]))
+
+(defn make-manager-approves-bthread
+  []
+  (b/scenario [{:request #{{:type :manager/approved :approver "Priya Nair"}}}]))
+
+(defn make-compliance-approves-bthread
+  []
+  (b/scenario [{:request #{{:type :compliance/approved :officer "Devon Brooks"}}}]))
+
+(defn make-dual-approval-safety-bthread
+  []
+  (b/step
+   (fn [approved event]
+     (let [approved (or approved #{})
+           t (e/type event)]
+       (cond
+         (= :wire/released t)
+         (if (= #{:manager/approved :compliance/approved} approved)
+           [approved nil]
+           [approved {:request #{{:type :wire/released-without-dual-approval
+                                  :missing (vec (sort (remove approved #{:manager/approved :compliance/approved})))
+                                  :invariant-violated true
+                                  :terminal true}}}])
+
+         (contains? #{:manager/approved :compliance/approved} t)
+         [(conj approved t) {:wait-on #{:manager/approved :compliance/approved :wire/released}}]
+
+         :else
+         [approved {:wait-on #{:manager/approved :compliance/approved :wire/released}}])))))
+
+;; ---------------------------------------------------------------------------
+;; Order cancellation & refunds: demonstrates an open refund promise (:hot true)
+;; with three branches — clean finish, premature finish while hot, and a hot
+;; retry loop on gateway timeouts.
+
+(defn make-customer-cancels-bthread
+  []
+  (b/scenario [{:request #{{:type :order/cancelled
+                            :order-id "ord-2091"
+                            :paid-amount 120}}}]))
+
+(defn make-refund-gateway-bthread
+  []
+  (b/step
+   (fn [state event]
+     (let [offer [:awaiting-refund
+                  {:request #{{:type :refund/issued
+                               :amount 120
+                               :method :card}
+                              {:type :refund/gateway-timeout
+                               :provider "stripe"}}}]]
+       (case [state (e/type event)]
+         [nil nil] [:idle {:wait-on #{:order/cancelled}}]
+         [:idle :order/cancelled] offer
+         [:awaiting-refund :refund/gateway-timeout] [:timed-out {:wait-on #{:refund/retry-requested}}]
+         [:timed-out :refund/retry-requested] offer
+         [:done nil])))))
+
+(defn make-refund-sla-bthread
+  []
+  (b/scenario [{:wait-on #{:order/cancelled}}
+               {:wait-on #{:refund/issued}
+                :hot true}]))
+
+(defn make-close-cancelled-order-bthread
+  []
+  (b/scenario [{:wait-on #{:order/cancelled}}
+               {:request #{{:type :cancellation/completed :terminal true}}}]))
+
+(defn make-retry-refund-timeout-bthread
+  []
+  (b/step
+   (fn [state event]
+     (if (and (= :watching state) (= :refund/gateway-timeout (e/type event)))
+       [:retrying {:request #{:refund/retry-requested}}]
+       [:watching {:wait-on #{:refund/gateway-timeout}}]))))
+
+;; ---------------------------------------------------------------------------
+;; Incident alerts: bid-level priority and an ordered request vector,
+;; showing blocked and priority-deferred requests together.
+
+(defn make-pager-bthread
+  []
+  (b/scenario [{:priority 10
+                :request [{:type :alert/page-oncall
+                           :service "checkout"
+                           :severity :sev1}
+                          {:type :alert/page-backup
+                           :service "checkout"
+                           :severity :sev1}]}]))
+
+(defn make-email-digest-bthread
+  []
+  (b/scenario [{:request #{{:type :alert/email-digest
+                            :channel "ops@example.com"}}}]))
+
+(defn make-sms-fallback-bthread
+  []
+  (b/scenario [{:request #{{:type :alert/send-sms
+                            :to "+1-555-0199"}}}]))
+
+(defn make-quiet-hours-block-sms-bthread
+  []
+  (b/scenario [{:block #{:alert/send-sms}
+                :wait-on #{:quiet-hours/ended}}]))
+
+(defn make-end-quiet-hours-bthread
+  []
+  (b/scenario [{:wait-on #{:alert/email-digest}}
+               {:request #{:quiet-hours/ended}}]))
+
+(defn make-acknowledge-incident-bthread
+  []
+  (b/scenario [{:wait-on #{:alert/send-sms}}
+               {:request #{{:type :incident/acknowledged :terminal true}}}]))
+
+;; ---------------------------------------------------------------------------
 ;; Catalogue
 
 (defn make-account-opening-config
@@ -202,10 +341,36 @@
    :environment-bthreads {:open-tickets (make-open-tickets-bthread)}
    :max-nodes 8})
 
+(defn make-wire-transfer-approvals-config
+  []
+  {:bthreads {:release-wire (make-release-wire-bthread)
+              :require-manager-approval (make-require-manager-approval-bthread)
+              :require-compliance-approval (make-require-compliance-approval-bthread)}
+   :environment-bthreads {:manager (make-manager-approves-bthread)
+                          :compliance (make-compliance-approves-bthread)}
+   :safety-bthreads {:dual-approval-safety (make-dual-approval-safety-bthread)}})
+
+(defn make-order-cancellation-config
+  []
+  {:bthreads {:refund-sla (make-refund-sla-bthread)
+              :close-cancelled-order (make-close-cancelled-order-bthread)
+              :retry-refund-timeout (make-retry-refund-timeout-bthread)}
+   :environment-bthreads {:customer-cancels (make-customer-cancels-bthread)
+                          :refund-gateway (make-refund-gateway-bthread)}})
+
+(defn make-incident-alerts-config
+  []
+  {:bthreads {:pager (make-pager-bthread)
+              :email-digest (make-email-digest-bthread)
+              :sms-fallback (make-sms-fallback-bthread)
+              :quiet-hours-block-sms (make-quiet-hours-block-sms-bthread)
+              :end-quiet-hours (make-end-quiet-hours-bthread)
+              :acknowledge-incident (make-acknowledge-incident-bthread)}})
+
 (def catalogue
   [{:id :account-opening
     :name "Account opening"
-    :description "Opening a bank account: identity (CIP) and sanctions (OFAC) checks, the initial deposit, and the rule that an account must not open before sanctions are cleared."
+    :description "Opening a bank account: identity (CIP) and sanctions (OFAC) checks, the initial deposit, and a safety check that catches opening an account before sanctions clear."
     :make-config #'make-account-opening-config
     :sources {:bank/request-cip-verification #'make-request-cip-verification-bthread
               :bank/request-ofac-screening #'make-request-ofac-screening-bthread
@@ -222,13 +387,45 @@
 
    {:id :order-fulfilment
     :name "Order fulfilment"
-    :description "A customer places an order and pays. Declined payments can be retried, full payment ships the order, and part payment puts it on hold."
+    :description "A customer places an order and pays. Declined payments can be retried, full payment fulfills the shipping promise, and part payment holds shipment with an unfulfilled promise."
     :make-config #'make-order-fulfilment-config
     :sources {:ship-when-paid #'make-ship-when-paid-bthread
               :retry-declined-payment #'make-retry-declined-payment-bthread
               :hold-part-paid-orders #'make-hold-part-paid-orders-bthread
               :customer #'make-customer-bthread
               :payment #'make-payment-bthread}}
+
+   {:id :wire-transfer-approvals
+    :name "Wire transfer approvals"
+    :description "A $50,000 wire needs both manager and compliance approval before release. Watch the two locks unlock step by step, or mute a guardrail in Bthreads to break the dual-approval safety check."
+    :make-config #'make-wire-transfer-approvals-config
+    :sources {:release-wire #'make-release-wire-bthread
+              :require-manager-approval #'make-require-manager-approval-bthread
+              :require-compliance-approval #'make-require-compliance-approval-bthread
+              :manager #'make-manager-approves-bthread
+              :compliance #'make-compliance-approves-bthread
+              :dual-approval-safety #'make-dual-approval-safety-bthread}}
+
+   {:id :order-cancellation
+    :name "Order cancellation & refunds"
+    :description "Cancelling a paid order opens a refund promise. Turn on Radar or open Jump to to compare a clean refund, a premature close that breaks the promise, and a hot timeout retry loop."
+    :make-config #'make-order-cancellation-config
+    :sources {:refund-sla #'make-refund-sla-bthread
+              :close-cancelled-order #'make-close-cancelled-order-bthread
+              :retry-refund-timeout #'make-retry-refund-timeout-bthread
+              :customer-cancels #'make-customer-cancels-bthread
+              :refund-gateway #'make-refund-gateway-bthread}}
+
+   {:id :incident-alerts
+    :name "Incident alerts"
+    :description "Priority-ordered escalation rules with quiet-hours SMS blocking. Shows blocked requests, bthread priority deferral, and intra-bthread fallback deferral side by side."
+    :make-config #'make-incident-alerts-config
+    :sources {:pager #'make-pager-bthread
+              :email-digest #'make-email-digest-bthread
+              :sms-fallback #'make-sms-fallback-bthread
+              :quiet-hours-block-sms #'make-quiet-hours-block-sms-bthread
+              :end-quiet-hours #'make-end-quiet-hours-bthread
+              :acknowledge-incident #'make-acknowledge-incident-bthread}}
 
    {:id :ticket-queue
     :name "Ticket queue"

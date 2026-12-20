@@ -44,13 +44,40 @@
   [catalogue id]
   (first (filter #(= id (program/program-id %)) (entries catalogue))))
 
-(defn- built-program
-  "The explored program for `entry`, building it if it is not cached."
+(def ^:private max-variants-per-program
+  "Maximum number of muted What-If variants cached per program."
+  32)
+
+(defn- built-baseline
+  "The explored baseline program for `entry`, building it if not cached."
   [!programs entry]
   (let [id (program/program-id entry)]
-    (or (get @!programs id)
+    (or (get-in @!programs [id :baseline])
         (let [built (program/build entry)]
-          (swap! !programs assoc id built)
+          (swap! !programs assoc id {:baseline built :variants {} :order []})
+          built))))
+
+(defn- built-variant
+  "The explored muted variant for `entry` and non-empty `muted-set`, cached
+  with a bounded FIFO eviction policy."
+  [!programs entry muted-set]
+  (let [id (program/program-id entry)]
+    (or (get-in @!programs [id :variants muted-set])
+        (let [built (program/build entry muted-set)]
+          (swap! !programs update id
+                 (fn [{:keys [variants order] :as slot}]
+                   (if (contains? variants muted-set)
+                     slot
+                     (let [order' (conj (or order []) muted-set)
+                           variants' (assoc variants muted-set built)]
+                       (if (> (count order') max-variants-per-program)
+                         (let [evicted (first order')]
+                           (assoc slot
+                                  :variants (dissoc variants' evicted)
+                                  :order (subvec order' 1)))
+                         (assoc slot
+                                :variants variants'
+                                :order order'))))))
           built))))
 
 (defn- html
@@ -63,9 +90,23 @@
   [s]
   (if (str/blank? s) [] (str/split s #"\.")))
 
+(defn- mute-params
+  [params]
+  (let [v (get params "mute")]
+    (cond
+      (string? v) (when-not (str/blank? v) [v])
+      (sequential? v) (vec (remove str/blank? v))
+      :else nil)))
+
 (defn- opts-of
   [request]
-  (when (get-in request [:params "bthreads"]) {:bthreads? true}))
+  (let [params (:params request)
+        mutes (mute-params params)]
+    (not-empty
+     (cond-> {}
+       (get params "bthreads") (assoc :bthreads? true)
+       (get params "radar") (assoc :radar? true)
+       (seq mutes) (assoc :muted mutes)))))
 
 (defn- unknown-program
   [catalogue id]
@@ -75,15 +116,25 @@
 
 (defn- program-page
   [{:keys [catalogue !programs]} request]
-  (let [{:keys [id trace]} (:path-params request)]
+  (let [{:keys [id trace]} (:path-params request)
+        opts (opts-of request)]
     (if-let [entry (find-entry catalogue id)]
-      (let [built (try (built-program !programs entry)
-                       (catch Exception e e))]
-        (if (instance? Exception built)
-          (html 500 (page/failed entry (or (ex-message built) (str (class built)))))
-          (html 200 (page/program built
-                                  (position/locate built (split-trace trace))
-                                  (opts-of request)))))
+      (let [result (try
+                     (let [baseline (built-baseline !programs entry)
+                           muted (program/resolve-muted (:roles baseline) (:muted opts))
+                           active (if (seq muted)
+                                    (built-variant !programs entry muted)
+                                    baseline)]
+                       {:baseline baseline :active active :muted muted})
+                     (catch Exception e e))]
+        (if (instance? Exception result)
+          (html 500 (page/failed entry (or (ex-message result) (str (class result)))))
+          (let [{:keys [baseline active muted]} result
+                page-opts (cond-> (dissoc (or opts {}) :muted)
+                            (seq muted) (assoc :muted muted :baseline baseline))]
+            (html 200 (page/program active
+                                    (position/locate active (split-trace trace))
+                                    page-opts)))))
       (unknown-program catalogue id))))
 
 (defn- reload-program

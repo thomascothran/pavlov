@@ -30,7 +30,10 @@
       return;
     }
     if (t.dataset.dialog) {
-      document.getElementById(t.dataset.dialog).showModal();
+      var dlg = document.getElementById(t.dataset.dialog);
+      dlg.showModal();
+      var filter = dlg.querySelector("[data-filter]");
+      if (filter) { filter.value = ""; filter.dispatchEvent(new Event("input")); filter.focus(); }
     } else if (t.dataset.close !== undefined) {
       t.closest("dialog").close();
     } else if (t.dataset.copy !== undefined) {
@@ -41,5 +44,21 @@
       document.body.appendChild(toast);
       setTimeout(function () { toast.remove(); }, 1400);
     }
+  });
+
+  document.querySelectorAll("[data-filter]").forEach(function (input) {
+    var root = document.getElementById(input.dataset.filter);
+    if (!root) return;
+    input.addEventListener("input", function () {
+      var q = input.value.trim().toLowerCase();
+      root.querySelectorAll("[data-jump-item]").forEach(function (el) {
+        el.hidden = Boolean(q && el.dataset.jumpItem.indexOf(q) === -1);
+      });
+      root.querySelectorAll("[data-jump-group]").forEach(function (group) {
+        var items = group.querySelectorAll("[data-jump-item]");
+        if (!items.length) { group.hidden = Boolean(q); return; }
+        group.hidden = Boolean(q && !group.querySelector("[data-jump-item]:not([hidden])"));
+      });
+    });
   });
 })();
