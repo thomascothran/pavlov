@@ -1,35 +1,37 @@
 (ns tech.thomascothran.pavlov.bprogram.execute-test
   (:require #?(:clj [clojure.test :refer [deftest is]]
-               :cljs [cljs.test :refer-macros [deftest is async]])
+               :cljs [cljs.test :refer [deftest is async]])
             [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.defaults]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
+            [tech.thomascothran.pavlov.bprogram :as bp]
             [tech.thomascothran.pavlov.io :as io]))
 
 (def deadlock-event
-  {:type :tech.thomascothran.pavlov.bprogram.ephemeral/deadlock
+  {:type :pavlov/deadlock
    :terminal true})
 
 (deftest terminate-on-deadlock-default-and-enabled
   #?(:clj
      (doseq [opts [{} {:terminate-on-deadlock true}]]
        (is (= deadlock-event
-              (deref (bpe/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
+              (deref (bp/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
                                   (assoc opts :kill-after 1000))
                      2000 ::timeout))))
      :cljs
      (async done
-       (.then (js/Promise.all
-               (clj->js
-                (for [opts [{} {:terminate-on-deadlock true}]]
-                  (.then (bpe/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
-                                      (assoc opts :kill-after 1000))
-                         (fn [result] (is (= deadlock-event result)))))))
-              (fn [_] (done))))))
+       (-> (bp/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
+                        {:kill-after 1000})
+           (.then (fn [result]
+                    (is (= deadlock-event result))
+                    (bp/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
+                                 {:terminate-on-deadlock true
+                                  :kill-after 1000})))
+           (.then (fn [result]
+                    (is (= deadlock-event result))
+                    (done)))))))
 
 (deftest disabled-deadlock-detection-waits-until-timeout
-  (let [run #(bpe/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
-                           {:terminate-on-deadlock false :kill-after 100})
+  (let [run #(bp/execute! {:waiting (b/bids [{:wait-on #{:never}}])}
+                          {:terminate-on-deadlock false :kill-after 100})
         kill-event {:type :pavlov/kill :terminal true}]
     #?(:clj
        (let [stopped (run)]
@@ -45,10 +47,10 @@
 (deftest disabled-deadlock-detection-allows-io-completion
   (let [terminal-event {:type :done :terminal true}
         run (fn [dispatch!]
-              (bpe/execute!
-               [[:workflow (b/bids [{:wait-on #{:fetch}}
+              (bp/execute!
+               {:workflow (b/bids [{:wait-on #{:fetch}}
                                    {:wait-on #{:fetched}}
-                                   {:request #{terminal-event}}])]]
+                                   {:request #{terminal-event}}])}
                {:terminate-on-deadlock false
                 :request-event :fetch
                 :kill-after 2000
@@ -83,7 +85,7 @@
   the events the subscriber saw."
   [bthreads replies check]
   (let [!seen (atom [])
-        stopped (bpe/execute!
+        stopped (bp/execute!
                  bthreads
                  {:kill-after 1000
                   :subscribers
@@ -101,16 +103,16 @@
 (deftest execute-selects-subscriber-reply-before-deadlock
   (let [reply {:type :reply :terminal true}]
     (run-with-reply-subscriber
-     [[:start (b/bids [{:request #{:start}}])]]
+     {:start (b/bids [{:request #{:start}}])}
      {:start reply}
      (fn [result _]
        (is (= reply result))))))
 
 (deftest execute-selects-subscriber-replies-after-internal-requests-in-order
   (run-with-reply-subscriber
-   [[:producer (b/bids [{:request #{:start}}
-                        {:request #{:middle}}
-                        {:request #{:last}}])]]
+   {:producer (b/bids [{:request #{:start}}
+                       {:request #{:middle}}
+                       {:request #{:last}}])}
    {:start :start-reply
     :middle :middle-reply
     :last :last-reply}
@@ -122,15 +124,15 @@
 
 (deftest execute-deadlocks-when-subscriber-reply-is-blocked
   (run-with-reply-subscriber
-   [[:block-reply {:block #{:reply}}]
-    [:start (b/bids [{:request #{:start}}])]]
+   {:block-reply {:block #{:reply}}
+    :start (b/bids [{:request #{:start}}])}
    {:start :reply}
    (fn [result seen]
      (is (= deadlock-event result))
      (is (= [:start deadlock-event] seen)))))
 
 (deftest execute-hands-over-all-replies-to-an-event-in-one-submission
-  (let [submitted :pavlov/external-events-submitted
+  (let [submitted bp/external-events-submitted
         ;; Records each submission it sees, and ends the program with them
         ;; once the last reply is selected.
         recorder (b/step
@@ -146,9 +148,9 @@
                           :else
                           [(conj submissions e) {:wait-on #{submitted :r2}}])))
         !seen (atom [])
-        stopped (bpe/execute!
-                 [[:recorder recorder]
-                  [:start (b/bids [{:request #{:start}}])]]
+        stopped (bp/execute!
+                 {:recorder recorder
+                  :start (b/bids [{:request #{:start}}])}
                  {:kill-after 1000
                   :subscribers
                   {:first (fn [e _] (when (= :start e) {:event :r1}))
@@ -158,6 +160,77 @@
                 (is (= [{:type submitted :events [:r1 :r2]}]
                        (:submissions result)))
                 (is (= [:start :r1 :r2] (pop @!seen))))]
+    #?(:clj (check (deref stopped 2000 ::timeout))
+       :cljs (async done
+               (.then stopped
+                      (fn [result]
+                        (check result)
+                        (done)))))))
+
+(deftest execute-drains-subscriber-submit-event-before-deadlock
+  (let [done-event {:type :done :terminal true}
+        !seen (atom [])
+        stopped (bp/execute!
+                 {:workflow (b/bids [{:request #{:ask}}
+                                     {:wait-on #{:answer}}
+                                     {:request #{done-event}}])}
+                 {:kill-after 1000
+                  :subscribers
+                  {:responder (fn [e prog]
+                                (swap! !seen conj e)
+                                (when (= :ask e)
+                                  (bp/submit-event! prog :answer))
+                                nil)}})
+        check (fn [result]
+                (is (= done-event result))
+                (is (= [:ask :answer done-event] @!seen)))]
+    #?(:clj (check (deref stopped 2000 ::timeout))
+       :cljs (async done
+               (.then stopped
+                      (fn [result]
+                        (check result)
+                        (done)))))))
+
+(deftest execute-drains-subscriber-stop-before-deadlock
+  (let [terminate-event {:type :pavlov/terminate :terminal true}
+        !seen (atom [])
+        stopped (bp/execute!
+                 {:start (b/bids [{:request #{:start}}])}
+                 {:kill-after 1000
+                  :subscribers
+                  {:stopper (fn [e prog]
+                              (swap! !seen conj e)
+                              (when (= :start e)
+                                (bp/stop! prog))
+                              nil)}})
+        check (fn [result]
+                (is (= terminate-event result))
+                (is (= [:start terminate-event] @!seen)))]
+    #?(:clj (check (deref stopped 2000 ::timeout))
+       :cljs (async done
+               (.then stopped
+                      (fn [result]
+                        (check result)
+                        (done)))))))
+
+(deftest high-external-event-priority-submit-preempts-mid-cascade
+  (let [done-event {:type :done :terminal true}
+        !seen (atom [])
+        stopped (bp/execute!
+                 {:cascade (b/bids [{:request #{:step-1}}
+                                    {:request #{:step-2}}
+                                    {:request #{done-event}}])}
+                 {:external-event-priority 100
+                  :kill-after 1000
+                  :subscribers
+                  {:submitter (fn [e prog]
+                                (swap! !seen conj e)
+                                (when (= :step-1 e)
+                                  (bp/submit-event! prog :urgent))
+                                nil)}})
+        check (fn [result]
+                (is (= done-event result))
+                (is (= [:step-1 :urgent :step-2 done-event] @!seen)))]
     #?(:clj (check (deref stopped 2000 ::timeout))
        :cljs (async done
                (.then stopped

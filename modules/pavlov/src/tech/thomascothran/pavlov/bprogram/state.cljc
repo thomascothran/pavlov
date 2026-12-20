@@ -1,77 +1,20 @@
 (ns tech.thomascothran.pavlov.bprogram.state
   (:require [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bprogram.notification :as notification]
+            [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.event :as event]
-            [tech.thomascothran.pavlov.event.selection
-             :as event-selection]
-            [tech.thomascothran.pavlov.bprogram.notification :as notification]))
+            [tech.thomascothran.pavlov.event.selection.defaults :as selection-defaults]))
 
 (defn next-event
   "The winning bid will request a new event"
   [state]
-  (let [bthreads-by-priority (get state :bthreads-by-priority)
-        bthreads->bid (get state :bthread->bid)
-        blocked-event-types (get state :blocks {})]
-    (event-selection/prioritized-event
-     bthreads-by-priority
-     bthreads->bid
-     blocked-event-types)))
+  (selection-defaults/select-event (get state :event-selector) state))
 
 (defn- merge-event->bthreads
   [previous new]
   (merge-with #(into (or %1 #{}) %2)
               previous new))
 
-(defn- notification-spawned-name->bthread
-  "Read the child bthreads emitted by a notification pass.
-
-  This keeps the notification result shape named at the call site so state
-  transitions read in terms of lifecycle events rather than raw map keys."
-  [notification-results]
-  (get notification-results :bthreads))
-
-(defn- notification-parent->child-bthread-names
-  "Read the parent-to-child spawn links from a notification pass.
-
-  State uses these links to preserve spawn ordering semantics separately from
-  the spawned bthread instances themselves."
-  [notification-results]
-  (get notification-results :parent->child-bthreads))
-
-(defn- notification-retired-bthread-names
-  "Read the bthreads that should be deregistered after a notification pass.
-
-  Notification determines lifecycle outcome for notified bthreads, while state
-  owns removing them from registries, indexes, and priority bookkeeping."
-  [notification-results]
-  (get notification-results :retired-bthreads))
-
-(defn- notification-index-delta
-  "Read only the bid/event-index updates from a notification pass.
-
-  Spawn bookkeeping is handled on a separate path, so this helper marks the
-  portion of notification output that can be merged directly into state."
-  [notification-results]
-  (dissoc notification-results
-          :bthreads
-          :parent->child-bthreads
-          :retired-bthreads
-          :unchanged-bthreads))
-
-(defn- splice-bthread-priorities
-  "Given an existing list of bthread priorities,
-  add the child bthreads in directly after their
-  parents."
-  [bthread-priorities parent->child-bthreads]
-  (reduce (fn [acc curr-bthread-name]
-            (if-let [child-bthread-names
-                     (get parent->child-bthreads
-                          curr-bthread-name)]
-              (into acc (into [curr-bthread-name] child-bthread-names))
-              (conj acc curr-bthread-name)))
-          (if (sequential? bthread-priorities) [] #{})
-          bthread-priorities))
-
-;; Here, we can put the bthreads in order of priority
 (defn- merge-notification-results
   [state {:keys [bthread->bid waits requests blocks]}]
   (-> state
@@ -135,172 +78,137 @@
                bthread-names))
      event->bthreads)))
 
-(defn- update-bthread-registry
-  "Merge newly available bthreads into the registry.
-
-  State currently treats registration as additive, whether the bthreads came
-  from the initial program definition or from a spawn during execution."
-  [state bthreads]
-  (update state :name->bthread merge (into {} bthreads)))
-
-(defn- remove-bthread-names-from-priorities
-  "Drop bthread names from the priority structure without changing its kind.
-
-  Ordered bprograms must stay ordered vectors, while equal-priority bprograms
-  must stay sets."
-  [bthreads-by-priority removed-bthread-names]
-  (let [removed-bthread-names (or removed-bthread-names #{})]
-    (into (if (sequential? bthreads-by-priority) [] #{})
-          (remove removed-bthread-names)
-          bthreads-by-priority)))
-
-(defn- update-bthread-priorities
-  "Apply the current priority bookkeeping for spawned bthreads.
-
-  Priority updates remain separate from registry updates because spawn order is
-  a distinct concern from name lookup, and later lifecycle changes will likely
-  need to adjust them independently."
-  [state spawned-bthreads parent->child-bthreads]
-  (if (seq spawned-bthreads)
-    (let [spawned-bthread-names (into #{} (map first) spawned-bthreads)]
-      (update state
-              :bthreads-by-priority
-              (fn [bthreads-by-priority]
-                (into (if (sequential? bthreads-by-priority) [] #{})
-                      (distinct)
-                      (-> bthreads-by-priority
-                          ;; Keep spawning parents as priority anchors, including
-                          ;; a parent that replaces itself under the same name.
-                          (remove-bthread-names-from-priorities
-                           (reduce disj spawned-bthread-names
-                                   (keys parent->child-bthreads)))
-                          (splice-bthread-priorities parent->child-bthreads))))))
+(defn- deregister-active-bthreads
+  "Remove active bthreads being replaced by same-named spawned children from
+  all lifecycle-owned state indexes, bids, and priority tiers."
+  [state bthread-names]
+  (if (seq bthread-names)
+    (let [bthread->bid (get state :bthread->bid)]
+      (-> state
+          (update :waits remove-bthread-bids-from-event-index
+                  bthread->bid bthread-names :waits)
+          (update :requests remove-bthread-bids-from-event-index
+                  bthread->bid bthread-names :requests)
+          (update :blocks remove-bthread-bids-from-event-index
+                  bthread->bid bthread-names :blocks)
+          (update :bthreads-by-priority
+                  priority/remove-priorities
+                  bthread->bid
+                  bthread-names)
+          (update :requests-by-priority
+                  priority/remove-request-priorities
+                  bthread->bid
+                  bthread-names)
+          (update :name->bthread #(reduce dissoc % bthread-names))
+          (update :bthread->bid #(reduce dissoc % bthread-names))))
     state))
 
-(defn- deregister-bthread-names
-  "Remove terminated bthreads from all lifecycle-owned state indexes.
-
-  A bthread is not fully gone until it has been removed from lookup by name,
-  scheduling priority bookkeeping, active bids, and the event indexes that can
-  otherwise keep it reachable on later steps."
+(defn- retire-bthread-names
   [state retired-bthread-names]
-  (let [retired-bthread-names (or retired-bthread-names #{})]
-    (if (seq retired-bthread-names)
-      (let [bthread->bid (get state :bthread->bid)]
-        (-> state
-            (update :waits remove-bthread-bids-from-event-index
-                    bthread->bid retired-bthread-names :waits)
-            (update :requests remove-bthread-bids-from-event-index
-                    bthread->bid retired-bthread-names :requests)
-            (update :blocks remove-bthread-bids-from-event-index
-                    bthread->bid retired-bthread-names :blocks)
-            (update :name->bthread #(apply dissoc % retired-bthread-names))
-            (update :bthread->bid #(apply dissoc % retired-bthread-names))
-            (update :bthreads-by-priority
-                    remove-bthread-names-from-priorities
-                    retired-bthread-names)))
-      state)))
+  (if (seq retired-bthread-names)
+    (update state :name->bthread #(reduce dissoc % retired-bthread-names))
+    state))
 
 (defn- initialize-spawned-bthreads
-  "Retire old instances and recursively initialize their spawned replacements.
+  "Remove retired names from `:name->bthread` and recursively initialize any
+  spawned replacements.
 
-  Compute child priorities while parent anchors still exist, then remove old
-  lifecycle entries before registering children. Retirement applies only to the
-  notification pass that produced it, never to a replacement in a later pass."
-  [state spawned-bthreads parent->child-bthreads retired-bthread-names]
-  (if (seq spawned-bthreads)
-    (let [notification-results (notification/notify-bthreads!
-                                {:name->bthread spawned-bthreads})
-          next-spawned-bthreads
-          (notification-spawned-name->bthread notification-results)
-          next-parent->child-bthreads
-          (notification-parent->child-bthread-names notification-results)
-          next-retired-bthread-names
-          (notification-retired-bthread-names notification-results)
-          spawned-bthread-names (into #{} (map first) spawned-bthreads)
-          retired-bthread-names (set retired-bthread-names)
-          priorities (:bthreads-by-priority
-                      (update-bthread-priorities state spawned-bthreads
-                                                 parent->child-bthreads))
-          state (-> state
-                    (deregister-bthread-names
-                     (into retired-bthread-names spawned-bthread-names))
-                    (update-bthread-registry spawned-bthreads)
-                    (assoc :bthreads-by-priority
-                           (remove-bthread-names-from-priorities
-                            priorities
-                            (reduce disj retired-bthread-names spawned-bthread-names)))
-                    (merge-notification-results
-                     (notification-index-delta notification-results)))]
-      (recur state next-spawned-bthreads next-parent->child-bthreads
-             next-retired-bthread-names))
-    (deregister-bthread-names state retired-bthread-names)))
+  Callers (`init` and `assemble-next-state`) have already excluded
+  `retired-bthread-names` from `:bthread->bid`, the event indexes, and
+  `:bthreads-by-priority`, so retiring them only requires removing them from
+  `:name->bthread`. When a spawned child reuses the name of a currently active
+  bthread, the old active entry is purged from all indexes before merging the
+  replacement. Each spawned child enters the priority tier declared by its own
+  initial bid (defaulting to `0`)."
+  [state spawned-bthreads retired-bthread-names]
+  (let [state (retire-bthread-names state retired-bthread-names)]
+    (if (seq spawned-bthreads)
+      (loop [state state
+             spawned-bthreads spawned-bthreads]
+        (let [{spawned-bids :bthread->bid
+               next-spawned :bthreads
+               next-retired :retired-bthreads
+               :as notification-results}
+              (notification/notify-bthreads! {:name->bthread spawned-bthreads})
+              bthread->bid (get state :bthread->bid)
+              replaced-active (into []
+                                    (filter #(contains? bthread->bid %))
+                                    (keys spawned-bthreads))
+              live-spawned (if (seq next-retired)
+                             (reduce dissoc spawned-bthreads next-retired)
+                             spawned-bthreads)
+              state (-> state
+                        (deregister-active-bthreads replaced-active)
+                        (update :name->bthread merge live-spawned)
+                        (merge-notification-results notification-results)
+                        (update :bthreads-by-priority
+                                priority/add-priorities
+                                spawned-bids)
+                        (update :requests-by-priority
+                                priority/add-request-priorities
+                                spawned-bids))]
+          (if (seq next-spawned)
+            (recur state next-spawned)
+            state)))
+      state)))
 
 (defn- update-bthread-bids
-  "Rebuild the active bid map for the next state.
+  "Update the active bid map for the next state.
 
-  Step updates replace bids for triggered bthreads with the bids reported by the
-  current notification pass. Spawned bthreads are initialized separately and
-  merged through the spawned-bthread initialization pipeline."
-  [state triggered-bthreads notification-bids]
-  (-> (get state :bthread->bid)
-      (#(apply dissoc % triggered-bthreads))
-      (into notification-bids)))
+  Retired bthreads are removed and changed active bids in `notification-bids`
+  are merged in. Unchanged bthreads keep their existing entries untouched.
+  Spawned bthreads are initialized separately and merged through the
+  spawned-bthread initialization pipeline."
+  [old-bthread->bid retired-bthreads notification-bids]
+  (let [bids (if (seq retired-bthreads)
+               (reduce dissoc old-bthread->bid retired-bthreads)
+               old-bthread->bid)]
+    (if (seq notification-bids)
+      (merge bids notification-bids)
+      bids)))
 
-(defn- initial-bthread-priorities
+(defn- validate-bthreads!
   [named-bthreads]
-  (if (map? named-bthreads)
-    (into #{} (map first) named-bthreads)
-    (into [] (map first) named-bthreads)))
-
-(defn- initial-state
-  [named-bthreads]
-  {:bthread->bid {}
-   :waits {}
-   :requests {}
-   :blocks {}
-   :last-event nil
-   :name->bthread (into {} named-bthreads)
-   :bthreads-by-priority (initial-bthread-priorities named-bthreads)})
-
-(defn- merge-initial-notification-results
-  [state notification-results]
-  (merge state
-         (notification-index-delta notification-results)))
-
-(defn- initialize-startup-bthreads
-  [state notification-results]
-  (initialize-spawned-bthreads
-   state
-   (notification-spawned-name->bthread notification-results)
-   (notification-parent->child-bthread-names notification-results)
-   (notification-retired-bthread-names notification-results)))
+  (when-not (map? named-bthreads)
+    (throw (ex-info
+            (str "bprogram.state/init requires a map of {bthread-name bthread}. "
+                 "Use bid :priority or b/with-priority for ordering, "
+                 "or tech.thomascothran.pavlov.bprogram.deprecated.state/init "
+                 "for legacy vector collections.")
+            {:bthreads named-bthreads}))))
 
 (defn- with-next-event
   [state]
   (assoc state :next-event (next-event state)))
 
 (defn init
-  "Initiate the state"
-  [named-bthreads]
-  (let [state (initial-state named-bthreads)
-        notification-results (notification/notify-bthreads! state)]
-    (-> state
-        (merge-initial-notification-results notification-results)
-        (initialize-startup-bthreads notification-results)
-        with-next-event)))
+  "Initiate the state from a map of `{bthread-name bthread}`.
 
-(defn- triggered-bthreads
-  "Identify the bthreads that advance in response to the current event.
-
-  These names drive all step-time state replacement: event indexes are updated,
-  current bids are replaced, and later lifecycle changes will use the same seam
-  for deregistration semantics."
-  [state event]
-  (let [event-type (event/type event)
-        waiting (get-in state [:waits event-type])]
-    (into (if (set? waiting) waiting (set waiting))
-          (notification/requesting-bthreads state event))))
+  Optional `opts` map:
+  - `:event-selector` - custom `EventSelector` implementation or
+    `(fn [state] event-or-nil)` used to select the next unblocked event
+    (defaults to `selection.defaults/default-selector`)."
+  ([named-bthreads]
+   (init named-bthreads nil))
+  ([named-bthreads opts]
+   (validate-bthreads! named-bthreads)
+   (let [event-selector (get opts :event-selector)
+         {:keys [bthread->bid waits requests blocks]
+          spawned-bthreads :bthreads
+          retired-bthreads :retired-bthreads}
+         (notification/notify-bthreads! {:name->bthread named-bthreads})]
+     (-> (cond-> {:bthread->bid bthread->bid
+                  :waits (or waits {})
+                  :requests (or requests {})
+                  :blocks (or blocks {})
+                  :last-event nil
+                  :name->bthread named-bthreads
+                  :bthreads-by-priority (priority/init-priorities bthread->bid)
+                  :requests-by-priority (priority/init-request-priorities bthread->bid)}
+           (some? event-selector)
+           (assoc :event-selector event-selector))
+         (initialize-spawned-bthreads spawned-bthreads retired-bthreads)
+         with-next-event))))
 
 (defn- reindex-at-key
   "Add each of `bthread-names` back under `k` when one of its `index-key` bid
@@ -352,19 +260,17 @@
   cannot drop a bthread that was not notified. On squint, where requests are
   keyed by type, that does not hold, and the requesters the event did not
   satisfy are kept explicitly."
-  [state event triggered-bthreads unchanged-bthreads
+  [state event changed-bthreads unchanged-bthreads
    notification-waits notification-requests notification-blocks]
   (let [bthread->bid (get state :bthread->bid)
         triggered-type (event/type event)
         triggered-request-key #?(:squint triggered-type
                                  :default event)
-        unsatisfied-requesters #?(:squint (reduce disj
-                                                  (set (get-in state [:requests triggered-type]))
-                                                  triggered-bthreads)
-                                  :default nil)
-        changed-bthreads (if (seq unchanged-bthreads)
-                           (reduce disj triggered-bthreads unchanged-bthreads)
-                           triggered-bthreads)]
+        unsatisfied-requesters #?(:squint (-> (set (get-in state [:requests triggered-type]))
+                                              (as-> reqs
+                                                (reduce disj reqs changed-bthreads)
+                                                (reduce disj reqs unchanged-bthreads)))
+                                  :default nil)]
     {:waits (update-event-index (get state :waits)
                                 bthread->bid
                                 changed-bthreads
@@ -405,24 +311,41 @@
     notification-blocks :blocks
     retired-bthreads :retired-bthreads
     spawned-bthreads :bthreads
-    unchanged-bthreads :unchanged-bthreads
-    :keys [parent->child-bthreads]}
+    unchanged-bthreads :unchanged-bthreads}
    state
-   event]
-  (let [triggered-bthreads (triggered-bthreads state event)
+   event
+   triggered-bthreads]
+  (let [changed-bthreads (if (seq unchanged-bthreads)
+                           (reduce disj triggered-bthreads unchanged-bthreads)
+                           triggered-bthreads)
+        old-bthread->bid (get state :bthread->bid)
         {:keys [waits requests blocks]}
         (next-event-indexes state
                             event
-                            triggered-bthreads
+                            changed-bthreads
                             unchanged-bthreads
                             notification-waits
                             notification-requests
                             notification-blocks)
 
         next-bthread->bid
-        (update-bthread-bids state
-                             triggered-bthreads
+        (update-bthread-bids old-bthread->bid
+                             retired-bthreads
                              notification-bids)
+
+        next-priorities
+        (priority/step-priorities (get state :bthreads-by-priority)
+                                  old-bthread->bid
+                                  notification-bids
+                                  changed-bthreads)
+
+        next-request-priorities
+        (priority/step-request-priorities
+         (or (get state :requests-by-priority)
+             (priority/init-request-priorities old-bthread->bid))
+         old-bthread->bid
+         notification-bids
+         changed-bthreads)
 
         next-state
         (assoc state
@@ -430,14 +353,24 @@
                :waits waits
                :requests requests
                :blocks blocks
-               :bthread->bid next-bthread->bid)]
+               :bthread->bid next-bthread->bid
+               :bthreads-by-priority next-priorities
+               :requests-by-priority next-request-priorities)]
     (-> next-state
-        (initialize-spawned-bthreads spawned-bthreads parent->child-bthreads
-                                     retired-bthreads)
+        (initialize-spawned-bthreads spawned-bthreads retired-bthreads)
         with-next-event)))
 
 (defn step
-  "Return the next state based on the event"
-  [state event]
-  (-> (notification/notify-step! state event)
-      (assemble-next-state state event)))
+  "Return the next state based on the event.
+
+  Optionally accepts a precomputed `triggered-bthreads` collection (as
+  returned by `notification/bthreads-to-notify`) to avoid recomputing it when
+  the caller already has it."
+  ([state event]
+   (step state event (notification/bthreads-to-notify state event)))
+  ([state event triggered-bthreads]
+   (let [triggered-bthreads (if (set? triggered-bthreads)
+                              triggered-bthreads
+                              (set triggered-bthreads))]
+     (-> (notification/notify-step! state event triggered-bthreads)
+         (assemble-next-state state event triggered-bthreads)))))

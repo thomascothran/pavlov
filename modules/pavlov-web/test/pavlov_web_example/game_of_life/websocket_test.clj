@@ -61,6 +61,10 @@
   (and (string? selector)
        (.contains selector "data-game-of-life-cell")))
 
+(defn- board-snapshot-event?
+  [event]
+  (some game-of-life-cell-op? (dom-ops event)))
+
 (defn- status-op?
   [{:keys [selector]}]
   (= "[data-game-of-life-status]" selector))
@@ -133,13 +137,17 @@
                                         (swap! !sent-payloads conj [websocket payload]))]
       (let [listener-a (connect-listener handler-fn request websocket-a)
             _listener-b (connect-listener handler-fn request websocket-b)
-            _ (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-a)))
+            _ (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for @!sent-payloads websocket-a)))
                   "opening client a should eventually emit its initial snapshot")
-            _ (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-b)))
+            _ (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for @!sent-payloads websocket-b)))
                   "opening client b should eventually emit its initial snapshot")
             baseline-count (count @!sent-payloads)]
         ((:on-message listener-a) websocket-a toggle-cell-payload)
-        (is (wait-for #(> (count @!sent-payloads) baseline-count))
+        (is (wait-for #(let [new-sends (drop baseline-count @!sent-payloads)]
+                         (and (seq (sent-events-for new-sends websocket-a))
+                              (seq (sent-events-for new-sends websocket-b)))))
             "toggling a cell should eventually emit outbound updates")
         (let [new-sends (drop baseline-count @!sent-payloads)
               client-a-events (vec (sent-events-for new-sends websocket-a))
@@ -167,9 +175,11 @@
                                           (swap! !sent-payloads conj [websocket payload])))]
       (let [listener-a (connect-listener handler-fn request websocket-a)
             listener-b (connect-listener handler-fn request websocket-b)]
-        (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-a)))
+        (is (wait-for #(some board-snapshot-event?
+                             (sent-events-for @!sent-payloads websocket-a)))
             "opening client a should eventually emit its initial snapshot before failures begin")
-        (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-b)))
+        (is (wait-for #(some board-snapshot-event?
+                             (sent-events-for @!sent-payloads websocket-b)))
             "opening client b should eventually emit its initial snapshot before failures begin")
         (reset! !fail-client-a? true)
         (let [attempts-before-first-update (count @!send-attempts)
@@ -225,9 +235,11 @@
                                           (swap! !sent-payloads conj [websocket payload])))]
       (let [listener-a (connect-listener handler-fn request websocket-a)
             listener-b (connect-listener handler-fn request websocket-b)]
-        (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-a)))
+        (is (wait-for #(some board-snapshot-event?
+                             (sent-events-for @!sent-payloads websocket-a)))
             "opening client a should eventually emit its initial snapshot before failures begin")
-        (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-b)))
+        (is (wait-for #(some board-snapshot-event?
+                             (sent-events-for @!sent-payloads websocket-b)))
             "opening client b should eventually emit its initial snapshot before failures begin")
         (click-cell! listener-b websocket-b [target-row target-col])
         (is (wait-for #(= (expected-board-state #{[target-row target-col]})
@@ -258,7 +270,10 @@
           (reset! !fail-client-a? false)
           (let [sends-before-replacement-open (count @!sent-payloads)]
             (connect-listener handler-fn request websocket-a-replacement)
-            (is (wait-for #(> (count @!sent-payloads) sends-before-replacement-open))
+            (is (wait-for #(some board-snapshot-event?
+                                 (sent-events-for (drop sends-before-replacement-open
+                                                        @!sent-payloads)
+                                                  websocket-a-replacement)))
                 "opening a replacement client should eventually emit a current snapshot")
             (let [replacement-events (vec (sent-events-for (drop sends-before-replacement-open
                                                                  @!sent-payloads)
@@ -282,7 +297,8 @@
     (with-redefs [ring.websocket/send (fn [websocket payload]
                                         (swap! !sent-payloads conj [websocket payload]))]
       (let [listener-a (connect-listener handler-fn request websocket-a)
-            _ (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-a)))
+            _ (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for @!sent-payloads websocket-a)))
                   "opening the first client should eventually emit its initial snapshot")
             sends-before-toggle (count @!sent-payloads)]
         ((:on-message listener-a) websocket-a toggle-cell-payload)
@@ -290,7 +306,9 @@
             "the first toggle should eventually emit outbound updates")
         (let [sends-before-late-join (count @!sent-payloads)]
           (connect-listener handler-fn request websocket-b)
-          (is (wait-for #(> (count @!sent-payloads) sends-before-late-join))
+          (is (wait-for #(some board-snapshot-event?
+                               (sent-events-for (drop sends-before-late-join @!sent-payloads)
+                                                websocket-b)))
               "opening a late client should eventually emit an initial snapshot")
           (let [late-join-events (vec (sent-events-for (drop sends-before-late-join @!sent-payloads)
                                                        websocket-b))]
@@ -314,17 +332,23 @@
                                         (swap! !sent-payloads conj [websocket payload]))]
       (let [listener-a (connect-listener handler-fn request websocket-a)
             _listener-b (connect-listener handler-fn request websocket-b)
-            _ (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-a)))
+            _ (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for @!sent-payloads websocket-a)))
                   "opening client a should eventually emit its initial snapshot")
-            _ (is (wait-for #(seq (sent-events-for @!sent-payloads websocket-b)))
+            _ (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for @!sent-payloads websocket-b)))
                   "opening client b should eventually emit its initial snapshot")
             sends-before-toggle (count @!sent-payloads)]
         ((:on-message listener-a) websocket-a toggle-cell-payload)
-        (is (wait-for #(> (count @!sent-payloads) sends-before-toggle))
+        (is (wait-for #(let [new-sends (drop sends-before-toggle @!sent-payloads)]
+                         (and (seq (sent-events-for new-sends websocket-a))
+                              (seq (sent-events-for new-sends websocket-b)))))
             "the setup toggle should eventually emit an outbound board update")
         (let [sends-before-reset (count @!sent-payloads)]
           ((:on-message listener-a) websocket-a reset-payload)
-          (is (wait-for #(> (count @!sent-payloads) sends-before-reset))
+          (is (wait-for #(let [new-sends (drop sends-before-reset @!sent-payloads)]
+                           (and (seq (sent-events-for new-sends websocket-a))
+                                (seq (sent-events-for new-sends websocket-b)))))
               "reset should eventually emit outbound updates")
           (let [reset-sends (drop sends-before-reset @!sent-payloads)
                 client-a-events (vec (sent-events-for reset-sends websocket-a))
@@ -344,7 +368,9 @@
                   "reset should send a cleared cell value for the previously toggled shared cell"))
             (let [sends-before-late-join (count @!sent-payloads)]
               (connect-listener handler-fn request websocket-c)
-              (is (wait-for #(> (count @!sent-payloads) sends-before-late-join))
+              (is (wait-for #(some board-snapshot-event?
+                                   (sent-events-for (drop sends-before-late-join @!sent-payloads)
+                                                    websocket-c)))
                   "opening a client after reset should eventually emit a board snapshot")
               (let [late-join-events (vec (sent-events-for (drop sends-before-late-join @!sent-payloads)
                                                            websocket-c))]
@@ -470,7 +496,9 @@
             "the evolved board should be established before the late joiner connects")
         (let [sends-before-late-join (count @!sent-payloads)]
           (connect-listener handler-fn request websocket-b)
-          (is (wait-for #(> (count @!sent-payloads) sends-before-late-join))
+          (is (wait-for #(some board-snapshot-event?
+                               (sent-events-for (drop sends-before-late-join @!sent-payloads)
+                                                websocket-b)))
               "opening a late client should eventually emit a board snapshot")
           (let [late-join-events (vec (sent-events-for (drop sends-before-late-join @!sent-payloads)
                                                        websocket-b))]

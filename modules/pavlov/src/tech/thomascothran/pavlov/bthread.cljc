@@ -25,6 +25,9 @@
    - `:block`   - event types to prevent while this bid is active
    - `:bthreads` - child bthreads to spawn, keyed by name. Each must be a new
      instance each time it is spawned (see below).
+   - `:priority` - optional non-NaN number (default `0`); higher values win
+     (see `with-priority` for a non-zero default and `shift-priority` for
+     shifting all bids in a bthread or subsystem by a finite delta)
 
    ```clojure
    {:request #{{:type :account-created}}  ; request this event
@@ -66,7 +69,7 @@
 
   The model checker reports a spawned instance that has been spawned before,
   on any explored path, or that is spawned under two names at once, as a
-  terminal `::reused-bthread-instance` event with `:bthread-name`, `:parent`
+  terminal `:pavlov/reused-bthread-instance` event with `:bthread-name`, `:parent`
   (when known), `:message` and `:invariant-violated true`. Plain maps are
   stateless and may be spawned any number of times.
 
@@ -97,13 +100,13 @@
      + Functions that take bthreads will almost always mutate them
      + Spawn children from function steps, so each spawn gets a new instance
    - `notify!` is for REPL/testing only; bprograms call it internally
-   - Errors in bthreads emit `:tech.thomascothran.pavlov.bthread/unhandled-step-fn-error`. You should catch your own errors and not rely on this
+   - Errors in bthreads emit `:pavlov/unhandled-step-fn-error`, and bids with an invalid `:priority` emit `:pavlov/invalid-bid-priority` (both terminal, invariant-violating, at `##Inf` priority). You should catch your own errors and not rely on this
    - Return `nil` from a bid to terminate and deregister the bthread
 
    ## Related namespaces and functions
    - `tech.thomascothran.pavlov.graph/->lts`: create a graph representation of the state space of a group of bthreads
    - `tech.thomascothran.pavlov.nav` - programmatically navigate bthreads with clojure's `nav`
-   - `tech.thomascothran.pavlov.bprogram.ephemeral` for running bprograms.
+   - `tech.thomascothran.pavlov.bprogram` for running bprograms.
    - `tech.thomascothran.pavlov.event. Do not assume events are simple maps - use the `event/type` function.
    - `tech.thomascothran.pavlov.model.check` for model checking bthreads and bprograms"
 
@@ -111,7 +114,9 @@
   (:require [tech.thomascothran.pavlov.bthread.proto :as proto]
             [tech.thomascothran.pavlov.event :as event]
             [tech.thomascothran.pavlov.event.proto :as event-proto]
+            [tech.thomascothran.pavlov.bid :as bid]
             [tech.thomascothran.pavlov.bid.proto :as bid-proto]
+            [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.defaults])
   #?(:squint (:refer-clojure :exclude [])
      :cljs (:require-macros [tech.thomascothran.pavlov.bthread])))
@@ -233,13 +238,14 @@
                 (vreset! state next-state)
                 bid)
               (catch #?(:clj Throwable :cljs :default) e
-                (let [error-event-type ::unhandled-step-fn-error]
+                (let [error-event-type :pavlov/unhandled-step-fn-error]
                   (when-not (= error-event-type (event/type event))
                     {:request #{{:type error-event-type
                                  :event event
                                  :error (throwable->data e)
                                  :invariant-violated true
-                                 :terminal true}}})))))))))
+                                 :terminal true}}
+                     :priority ##Inf})))))))))
 
 (defn bids
   "Create a bthread from a finite sequence of bids.
@@ -509,18 +515,9 @@
           (if-not (and event
                        (= event-type (event-proto/type event)))
             [:initialized {:wait-on #{event-type}}] ;; initialize
-            (let [bid (f event)
-                  new-waits (bid-proto/wait-on bid)
-                  new-requests (bid-proto/request bid)
-                  new-blocks (bid-proto/block bid)
-                  new-bthreads (bid-proto/bthreads bid)
-                  new-bid {:request new-requests
-                           :block new-blocks
-                           :bthreads new-bthreads
-                           :hot (bid-proto/hot bid)
-                           :wait-on (conj (or new-waits #{})
-                                          event-type)}]
-              [:initialized new-bid])))))
+            [:initialized
+             (or (bid/update (f event) :wait-on (fnil conj #{}) event-type)
+                 {:wait-on #{event-type}})]))))
 
 (defn ^:deprecated on-any
   "Deprecated. Use `scenario` instead.
@@ -542,17 +539,9 @@
                   (not (get event-types
                             (event-proto/type event))))
             [:initialized {:wait-on event-types}]
-            (let [bid (f event)
-                  new-waits (bid-proto/wait-on bid)
-                  new-requests (bid-proto/request bid)
-                  new-blocks (bid-proto/block bid)
-                  new-bthreads (bid-proto/bthreads bid)
-                  new-bid {:request new-requests
-                           :block new-blocks
-                           :bthreads new-bthreads
-                           :hot (bid-proto/hot bid)
-                           :wait-on (into event-types new-waits)}]
-              [prev-state new-bid])))))
+            [prev-state
+             (or (bid/update (f event) :wait-on #(into event-types %))
+                 {:wait-on event-types})]))))
 
 (defn after-all
   "Create a bthread that waits for all specified events before proceeding.
@@ -719,6 +708,113 @@
                        (:bid-states serialized)))]
           (proto/set-state child child-state))
         (proto/set-state delegate serialized)))))
+
+(defn- plain-map?
+  [x]
+  (and (map? x)
+       #?(:squint (and (= (js/Object.getPrototypeOf x) js/Object.prototype)
+                       (zero? (.-length (js/Object.getOwnPropertySymbols x))))
+          :default (not (record? x)))))
+
+(defn- assocable-custom-map?
+  [x]
+  #?(:squint false
+     :default (map? x)))
+
+(defn- set-bid-priority
+  [bid p]
+  (cond
+    (plain-map? bid) (assoc bid :priority p)
+    (assocable-custom-map? bid)
+    (let [updated (assoc bid :priority p)]
+      (if (= p (bid-proto/priority updated))
+        updated
+        (bid/->map bid {:priority p})))
+    :else
+    (bid/->map bid {:priority p})))
+
+(defn- apply-default-priority
+  [bid default-priority]
+  (cond
+    (nil? bid) nil
+    (some? (bid-proto/priority bid)) bid
+    :else (set-bid-priority bid default-priority)))
+
+(defn- apply-priority-shift
+  [bid delta]
+  (if (nil? bid)
+    nil
+    (let [p (bid-proto/priority bid)]
+      (if (and (some? p) (not (priority/valid-priority? p)))
+        bid
+        (let [base (if (nil? p) priority/default-priority p)
+              shifted (+ base delta)]
+          (set-bid-priority bid shifted))))))
+
+(defn- wrap-bid-priority
+  [bthread transform-fn arg]
+  (cond
+    (nil? bthread) nil
+    (plain-map? bthread) (transform-fn bthread arg)
+    :else
+    (reify proto/BThread
+      (notify! [_ event]
+        (transform-fn (proto/notify! bthread event) arg))
+      (state [this]
+        (let [inner-state (proto/state bthread)]
+          (if (identical? bthread inner-state)
+            this
+            inner-state)))
+      (label [_]
+        (proto/label bthread))
+      (set-state [_ serialized]
+        (proto/set-state bthread serialized)))))
+
+(defn with-priority
+  "Set a non-zero default bid priority for `bthread`.
+
+  Bids that omit `:priority` already default to `0` without this wrapper.
+  Use `with-priority` when you want a bthread—such as an imported module's
+  bthread, a safety bthread, or a multi-step `b/bids`/`b/scenario`—to default
+  to a different priority (e.g. `10`, `-10`, or `##Inf`) without adding
+  `:priority` to each individual bid.
+
+  `default-priority` must be a non-NaN number. Any bid that explicitly sets a
+  non-nil `:priority` (including `0`) passes through unchanged, so individual
+  steps can still override the wrapper's default. When composing a subsystem
+  that already uses multiple internal priority tiers and you want to shift the
+  entire subsystem while preserving its internal order, use `shift-priority`
+  instead."
+  [default-priority bthread]
+  (priority/validate-priority! default-priority)
+  (wrap-bid-priority bthread apply-default-priority default-priority))
+
+(defn shift-priority
+  "Shift every bid emitted by `bthread` by `delta`.
+
+  Each emitted bid's effective priority—its explicit `:priority` or `0` when
+  omitted—is adjusted to `(+ base delta)`. `delta` must be a finite, non-NaN
+  number (rejecting `##Inf`, `##-Inf`, `##NaN`, and non-numbers). Infinite bid
+  priorities (`##Inf` and `##-Inf`) remain infinite under any finite shift, and
+  invalid runtime bid priorities pass through unchanged so the bprogram emits
+  `:pavlov/invalid-bid-priority`.
+
+  Contrast with `with-priority`, which only fills in omitted (`nil`) priorities:
+  if an imported subsystem uses internal priority tiers (for example `+10`
+  validation, `0` normal work, `-10` fallback) and you wrap it with
+  `(b/with-priority bp/external-priority bt)`, its `0` bids drop to `-1000000`
+  while its `-10` fallback stays at `-10`, inverting its internal order.
+  `shift-priority` shifts all tiers together (`-999990 > -1000000 > -1000010`),
+  preserving the subsystem's internal hierarchy:
+
+  ```clojure
+  (into {}
+        (map (fn [[k bt]] [k (b/shift-priority bp/external-priority bt)]))
+        imported-subsystem-bthreads)
+  ```"
+  [delta bthread]
+  (priority/validate-priority-delta! delta)
+  (wrap-bid-priority bthread apply-priority-shift delta))
 
 (defn- thread*
   [forms]

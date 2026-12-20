@@ -1,8 +1,9 @@
 (ns tech.thomascothran.pavlov.model.check-test
   (:require [clojure.test :refer [deftest testing is]]
-            [tech.thomascothran.pavlov.model.check :as check]
+            [tech.thomascothran.pavlov.bprogram :as bp]
             [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.event :as e]))
+            [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.model.check :as check]))
 
 (deftest good-morning-evening-model-check
   (testing "Model checker should verify good-morning/good-evening alternation"
@@ -61,8 +62,8 @@
                             {:bthreads {:spawned (b/bids [{:wait-on #{:start}}
                                                           {:request #{spawned-event}}])}})])
           starter (b/bids [{:request #{:start}}])
-          result (check/check {:bthreads [[:parent parent]
-                                          [:starter starter]]
+          result (check/check {:bthreads {:parent parent
+                                          :starter starter}
                                :check-deadlock? true})]
       (is (nil? result)
           "Should terminate without deadlock"))))
@@ -70,8 +71,8 @@
 (deftest simple-deadlock
   (let [result (check/check
                 {:bthreads
-                 [[:test (b/bids [{:request #{{:type :a}}}
-                                  {:request #{{:type :b}}}])]]
+                 {:test (b/bids [{:request #{{:type :a}}}
+                                 {:request #{{:type :b}}}])}
                  :check-deadlock? true})]
     ;; New format: check for :deadlocks vector
     (is (seq (:deadlocks result))
@@ -148,32 +149,32 @@
 
 (defn make-update-sync-bthreads
   []
-  [[:request-cms-sync-bthreads
-    (b/bids
-     [{:request #{{:type ::sync-thing-from-cms}}}])]
+  {:request-cms-sync-bthreads
+   (b/bids
+    [{:request #{{:type ::sync-thing-from-cms}}}])
 
-   [::terminate-on-not-found
-    (b/on ::thing-not-found-in-cms
-          (constantly {:request #{{:type ::terminate-on-not-found
-                                   :terminal true}}}))]
-   [::terminate-on-unknown-error
-    (b/on ::unknown-error-fetching-thing-from-cms
-          (constantly {:request #{{:type ::terminate-on-unknown-error
-                                   :terminal true}}}))]
+   ::terminate-on-not-found
+   (b/on ::thing-not-found-in-cms
+         (constantly {:request #{{:type ::terminate-on-not-found
+                                  :terminal true}}}))
+   ::terminate-on-unknown-error
+   (b/on ::unknown-error-fetching-thing-from-cms
+         (constantly {:request #{{:type ::terminate-on-unknown-error
+                                  :terminal true}}}))
 
-   [::fetch-from-cms
-    (b/on ::sync-thing-from-cms
-          (fn [_]
-            {:request #{{:type ::thing-fetched-from-cms
-                         :a {:test :data}}
-                        {:type ::thing-not-found-in-cms}
-                        {:type ::unknown-error-fetching-thing-from-cms
-                         :cms-response {:status 404}}}}))]
+   ::fetch-from-cms
+   (b/on ::sync-thing-from-cms
+         (fn [_]
+           {:request #{{:type ::thing-fetched-from-cms
+                        :a {:test :data}}
+                       {:type ::thing-not-found-in-cms}
+                       {:type ::unknown-error-fetching-thing-from-cms
+                        :cms-response {:status 404}}}}))
 
-   [::update-thing
-    (b/on ::thing-fetched-from-cms
-          (fn [_]
-            {:request #{{:type ::update-thing}}}))]])
+   ::update-thing
+   (b/on ::thing-fetched-from-cms
+         (fn [_]
+           {:request #{{:type ::update-thing}}}))})
 
 (defn edge-types
   [edges]
@@ -346,9 +347,9 @@
                                            :b-confirmed}})]
       (is (nil? result)))))
 
-(deftest map-bthreads-preserve-equal-priority-branching
-  (testing "Map bthreads should preserve equal-priority branching through check/check"
-    (letfn [(make-map-bthreads []
+(deftest bid-priority-controls-branching-vs-preemption
+  (testing "Equal-priority map bthreads branch, while higher bid :priority preempts lower tiers"
+    (letfn [(make-equal-bthreads []
               {:request-a
                (b/bids [{:request #{:a}}])
 
@@ -366,37 +367,37 @@
                         {:request #{{:type :b-confirmed :terminal true}}
                          :block #{:a}}
                         {:block #{:a}}])})
-            (make-ordered-bthreads []
-              [[:request-a
-                (b/bids [{:request #{:a}}])]
+            (make-prioritized-bthreads []
+              {:request-a
+               (b/bids [{:request #{:a} :priority 1}])
 
-               [:request-b
-                (b/bids [{:request #{:b}}])]
+               :request-b
+               (b/bids [{:request #{:b}}])
 
-               [:finish-a
-                (b/bids [{:wait-on #{:a}}
-                         {:request #{{:type :a-confirmed :terminal true}}
-                          :block #{:b}}
-                         {:block #{:b}}])]
+               :finish-a
+               (b/bids [{:wait-on #{:a}}
+                        {:request #{{:type :a-confirmed :terminal true}}
+                         :block #{:b}}
+                        {:block #{:b}}])
 
-               [:finish-b
-                (b/bids [{:wait-on #{:b}}
-                         {:request #{{:type :b-confirmed :terminal true}}
-                          :block #{:a}}
-                         {:block #{:a}}])]])]
-      (let [map-result (check/check {:bthreads (make-map-bthreads)
-                                     :possible #{:a-confirmed
-                                                 :b-confirmed}
-                                     :check-deadlock? false})
-            ordered-result (check/check {:bthreads (make-ordered-bthreads)
-                                         :possible #{:a-confirmed
-                                                     :b-confirmed}
-                                         :check-deadlock? false})]
-        (is (nil? map-result)
-            "Map input should keep :request-a and :request-b at equal priority, so both confirmations are reachable")
-        (is ordered-result)
+               :finish-b
+               (b/bids [{:wait-on #{:b}}
+                        {:request #{{:type :b-confirmed :terminal true}}
+                         :block #{:a}}
+                        {:block #{:a}}])})]
+      (let [equal-result (check/check {:bthreads (make-equal-bthreads)
+                                       :possible #{:a-confirmed
+                                                   :b-confirmed}
+                                       :check-deadlock? false})
+            prioritized-result (check/check {:bthreads (make-prioritized-bthreads)
+                                             :possible #{:a-confirmed
+                                                         :b-confirmed}
+                                             :check-deadlock? false})]
+        (is (nil? equal-result)
+            "Default priority 0 keeps :request-a and :request-b competing equally")
+        (is prioritized-result)
         (is (= #{:b-confirmed}
-               (get ordered-result :impossible)))))))
+               (get prioritized-result :impossible)))))))
 
 (deftest no-livelock-when-program-terminates
   (testing "Program that terminates normally should not be flagged as livelock"
@@ -803,10 +804,8 @@
             "State should have no bthreads")))
 
     (let [result-vec (check/check {:bthreads []})]
-      ;; New format: check for :deadlocks vector
       (is (seq (:deadlocks result-vec))
-          "Empty bthreads vector should also return deadlock in new format")
-
+          "Empty bthreads vector coerces to empty map and returns deadlock")
       (when-let [deadlock (first (:deadlocks result-vec))]
         (is (= [] (:path deadlock))
             "Path should be empty (deadlocked at initial state)")))))
@@ -1153,10 +1152,10 @@
 ;; A child bthread held in a parent's literal step is one instance. When the
 ;; checker explores a second path to that step, the parent hands over the
 ;; instance that already ran on the first path. The checker reports this as a
-;; `::b/reused-bthread-instance` safety violation.
+;; `:pavlov/reused-bthread-instance` safety violation.
 
 (def ^:private reused-bthread-instance
-  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+  :pavlov/reused-bthread-instance)
 
 (def ^:private child-wakes #{:go :other})
 
@@ -1311,3 +1310,119 @@
                                   (fn [_]
                                     {:bid {:bthreads {::requests (make-requests)}}}))}
               :safety-bthreads {:safety (make-started-has-a-job-safety)}}))))
+
+(deftest check-validates-map-categories-and-disjoint-bthread-names
+  (testing "Coerces legacy [name bthread] vectors via into {} so existing callers keep working"
+    (is (nil? (check/check
+               {:bthreads [[:a (b/bids [{:request #{:tick}}])]
+                           [:b (b/bids [{:wait-on #{:tick}}
+                                        {:request #{{:type :done :terminal true}}}])]]
+                :environment-bthreads [[:env {:wait-on #{:never}}]]
+                :safety-bthreads [[:safe {:wait-on #{:never}}]]}))))
+
+  (testing "Rejects malformed non-map/non-pair collections in any bthread category"
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #":bthreads must be a map"
+         (check/check {:bthreads [:not-a-pair]})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #":environment-bthreads must be a map"
+         (check/check {:bthreads {:a (b/bids [{:request #{{:type :done :terminal true}}}])}
+                       :environment-bthreads :not-a-map})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #":safety-bthreads must be a map"
+         (check/check {:bthreads {:a (b/bids [{:request #{{:type :done :terminal true}}}])}
+                       :safety-bthreads [:not-a-pair]}))))
+
+  (testing "Rejects duplicate bthread names across categories instead of silently overwriting"
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Duplicate bthread names"
+         (check/check {:bthreads {:shared (b/bids [{:request #{{:type :done :terminal true}}}])}
+                       :environment-bthreads {:shared (b/bids [{:request #{:tick}}])}})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Duplicate bthread names"
+         (check/check {:bthreads {:shared (b/bids [{:request #{{:type :done :terminal true}}}])}
+                       :safety-bthreads {:shared {:wait-on #{:never}}}})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Duplicate bthread names"
+         (check/check {:bthreads {:main (b/bids [{:request #{{:type :done :terminal true}}}])}
+                       :environment-bthreads {:shared (b/bids [{:request #{:tick}}])}
+                       :safety-bthreads {:shared {:wait-on #{:never}}}})))))
+
+(deftest safety-bthreads-preempt-high-priority-domain-bthreads
+  (testing "Safety bthreads default to ##Inf so urgent domain bids cannot starve violations"
+    (let [result (check/check
+                  {:bthreads
+                   {:urgent-worker
+                    (b/scenario [{:request #{:bad-step} :priority 100}
+                                 {:request #{{:type :done :terminal true}}
+                                  :priority 100}])}
+                   :safety-bthreads
+                   {:catch-bad-step
+                    (b/scenario [{:wait-on #{:bad-step}}
+                                 {:request #{{:type :bad-step-violated
+                                              :invariant-violated true
+                                              :terminal true}}}])}})]
+      (is (= #{:bad-step-violated} (violation-types result)))
+      (is (= [:bad-step] (mapv e/type (:path (first (:safety-violations result))))))))
+
+  (testing "Wait-only and blocking plain-map safety bthreads do not interfere with domain tiers"
+    (let [result (check/check
+                  {:bthreads
+                   {:domain (b/bids [{:request #{:work}}
+                                     {:request #{{:type :done :terminal true}}}])}
+                   :safety-bthreads
+                   {:watcher (b/scenario [{:wait-on #{:never}}
+                                          {:request #{{:type :unreachable-violation
+                                                       :invariant-violated true}}}])
+                    :blocker {:block #{:forbidden}}}})]
+      (is (nil? result)))))
+
+(deftest environment-bthreads-default-zero-vs-external-priority-super-step
+  (let [make-domain
+        (fn []
+          {:acquire-lock (b/scenario [{:wait-on #{:ui/submit}}
+                                      {:request #{:checkout/locked}}
+                                      {:request #{{:type :checkout/done :terminal true}}}])
+           :prevent-double-submit (b/scenario [{:wait-on #{:checkout/locked}}
+                                               {:block #{:ui/submit}}])})
+        make-safety
+        (fn []
+          {:no-double-submit
+           (b/scenario [{:wait-on #{:ui/submit}}
+                        {:wait-on #{:ui/submit}}
+                        {:request #{{:type :double-submit
+                                     :invariant-violated true
+                                     :terminal true}}}])})
+        make-env
+        (fn []
+          {:user-clicks (b/repeat 2 {:request #{:ui/submit}})})]
+    (testing "Unwrapped :environment-bthreads default to 0 and interleave with domain bids"
+      (let [result (check/check {:bthreads (make-domain)
+                                 :environment-bthreads (make-env)
+                                 :safety-bthreads (make-safety)})]
+        (is (= #{:double-submit} (violation-types result)))))
+
+    (testing "b/with-priority at bp/external-priority places queued external inputs below domain cascades"
+      (let [result (check/check {:bthreads (make-domain)
+                                 :environment-bthreads
+                                 (update-vals (make-env)
+                                              #(b/with-priority bp/external-priority %))
+                                 :safety-bthreads (make-safety)})]
+        (is (nil? result))))))
+
+(deftest check-falls-through-blocked-higher-priority-tier
+  (let [result (check/check
+                {:bthreads
+                 {:urgent (b/bids [{:request #{:blocked-urgent} :priority 10}])
+                  :blocker {:block #{:blocked-urgent}}
+                  :fallback (b/bids [{:request #{{:type :fallback-done
+                                                  :terminal true}}
+                                      :priority -10}])}
+                 :possible #{:fallback-done}})]
+    (is (nil? result))))

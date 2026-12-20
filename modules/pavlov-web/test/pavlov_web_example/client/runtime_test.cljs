@@ -127,7 +127,7 @@
                             {:query-selector (fn [_selector]
                                                #js [])
                              :submit! (fn [_event] nil)
-                             :page-bthreads [[:page page-bthread]]
+                             :page-bthreads {:page page-bthread}
                              :forwarded-events #{:runtime-test/send}
                              :forwarded-event->server-event (fn [event]
                                                               {:type (:type event)

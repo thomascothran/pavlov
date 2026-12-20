@@ -224,10 +224,19 @@
       [:span {:class (str "chip " kind)} x])
     [:span.dim "nothing"]))
 
+(defn- show-priority?
+  [role priority]
+  (and (some? priority)
+       (if (= :safety role)
+         (not= ##Inf priority)
+         (not (zero? priority)))))
+
 (defn- bthread-item
-  [program {:keys [changed]} bthread-name {:keys [state request wait-on block]} index]
+  [program {:keys [changed]} bthread-name {:keys [state priority request wait-on block]} index]
   (let [finished? (and (empty? request) (empty? wait-on) (empty? block))
         changed? (contains? changed bthread-name)
+        role (role-of program bthread-name)
+        show-prio? (and (not finished?) (show-priority? role priority))
         source (get-in program [:sources bthread-name])
         dialog-id (str "code-" index)]
     [:details {:class (str "bt" (when changed? " changed"))
@@ -236,6 +245,7 @@
       [:div.bt-name (name-html bthread-name)]
       [:div.bt-sum
        (when changed? [:span.pill.changed "changed by last event"])
+       (when show-prio? [:span.pill.priority (str "priority " (pr-str priority))])
        (if finished?
          [:span.pill.done "finished"]
          (str/join " · "
@@ -244,6 +254,8 @@
                             (when (seq wait-on) (str "waiting for " (count wait-on)))
                             (when (seq block) (str "blocking " (count block)))])))]]
      [:dl.bt-body
+      (when show-prio?
+        (list [:dt.label "Priority"] [:dd [:span.chip.priority (pr-str priority)]]))
       [:dt.label "Requesting"] [:dd (chips request "req")]
       [:dt.label "Waiting for"] [:dd (chips wait-on "wait")]
       [:dt.label "Blocking"] [:dd (chips block "block")]

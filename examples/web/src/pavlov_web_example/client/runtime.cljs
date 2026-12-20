@@ -1,6 +1,5 @@
 (ns pavlov-web-example.client.runtime
   (:require [tech.thomascothran.pavlov.bprogram :as bp]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
             [tech.thomascothran.pavlov.bthread :as b]
             [cljs.reader :as reader]
             [tech.thomascothran.pavlov.web.dom :as dom]
@@ -50,27 +49,27 @@
   (let [forwarded-event->server-event (or forwarded-event->server-event
                                           (fn [event]
                                             {:type (:type event)}))]
-    (bpe/make-program!
-     (into (cond-> [[:dom-op (dom/make-dom-op-bthread query-selector)]
-                    [:dom-event-redirect
-                     (dom/make-dom-event-redirect-bthread)]
-                    [:server-event-received
-                     (b/on-any #{:pavlov.web.server/event-received}
-                               (fn [event]
-                                 (log "received server event type=" (:type (:event event))
-                                      (when-let [ops (:ops (:event event))]
-                                        (str " ops=" (count ops))))
-                                 {:request #{(:event event)}}))]]
+    (bp/make-program!
+     (into (cond-> {:dom-op (dom/make-dom-op-bthread query-selector)
+                    :dom-event-redirect
+                    (dom/make-dom-event-redirect-bthread)
+                    :server-event-received
+                    (b/on-any #{:pavlov.web.server/event-received}
+                              (fn [event]
+                                (log "received server event type=" (:type (:event event))
+                                     (when-let [ops (:ops (:event event))]
+                                       (str " ops=" (count ops))))
+                                {:request #{(:event event)}}))}
              (seq forwarded-events)
-             (conj [:forward-events
+             (assoc :forward-events
                     (b/on-any forwarded-events
                               (fn [event]
                                 (log "forwarding event to server type=" (:type event)
                                      " payload=" (pr-str (forwarded-event->server-event event)))
                                 {:request #{{:type :pavlov.web.server/send-event
-                                             :event (forwarded-event->server-event event)}}}))])
+                                             :event (forwarded-event->server-event event)}}})))
              bridge-bthread
-             (conj [:browser-websocket-bridge bridge-bthread]))
+             (assoc :browser-websocket-bridge bridge-bthread))
            page-bthreads))))
 
 (defn init!

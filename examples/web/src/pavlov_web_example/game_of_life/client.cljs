@@ -23,7 +23,7 @@
                               :forwarded-event->server-event
                               (fn [event]
                                 (select-keys event [:type :pavlov-row :pavlov-col]))
-                              :page-bthreads []}))}
+                              :page-bthreads {}}))}
            opts))))
 
 (defn mounted?

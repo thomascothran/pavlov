@@ -36,5 +36,7 @@ Requires deps: `org.clojure/tools.namespace` and `org.clojure/java.classpath`.
 
 ```clojure
 (slurp (io/resource "tech/thomascothran/pavlov/bthread_test.cljc"))
-(slurp (io/resource "tech/thomascothran/pavlov/bprogram/ephemeral_test.clj"))
+(slurp (io/resource "tech/thomascothran/pavlov/bprogram_test.cljc"))
+(slurp (io/resource "tech/thomascothran/pavlov/bprogram/execute_test.cljc"))
+(slurp (io/resource "tech/thomascothran/pavlov/bprogram/priority_test.cljc"))
 ```

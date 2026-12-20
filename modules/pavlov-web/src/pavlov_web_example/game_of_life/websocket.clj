@@ -7,7 +7,6 @@
             [pavlov-web-example.game-of-life.game-status :as game-status]
             [ring.websocket]
             [tech.thomascothran.pavlov.bprogram :as bp]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.web.server :as server]
             [tech.thomascothran.pavlov.web.server.ring-websocket :as ring-websocket])
@@ -36,11 +35,11 @@
 
 (defn make-bthreads
   []
-  [[:client-manager (client-manager/make-client-manager-bthread)]
-   [:game-status (game-status/make-game-status-bthread)]
-   [:board (board/make-board-bthread config/board-height
-                                     config/board-width)]
-   [:dom-ops (dom-ops/make-dom-ops-bthread)]])
+  {:client-manager (client-manager/make-client-manager-bthread)
+   :game-status (game-status/make-game-status-bthread)
+   :board (board/make-board-bthread config/board-height
+                                    config/board-width)
+   :dom-ops (dom-ops/make-dom-ops-bthread)})
 
 (defn- runtime-key [{::keys [runtime-id start-clock? send-websocket!]}]
   [(or send-websocket! ring.websocket/send)
@@ -128,9 +127,9 @@
                  :!program !program
                  :get-client-bridge (fn [client-id]
                                       (get-in @!clients [client-id :bridge]))}
-        program (bpe/make-program! (make-bthreads)
-                                   {:subscribers {:dispatch
-                                                  (make-dispatch-subscriber runtime)}})
+        program (bp/make-program! (make-bthreads)
+                                  {:subscribers {:dispatch
+                                                 (make-dispatch-subscriber runtime)}})
         clock (when (not= false start-clock?)
                 (start-clock! program))]
     (reset! !program program)

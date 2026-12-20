@@ -46,7 +46,7 @@ Bthreads are composed in a behavioral program. Here is a simple example:
 ```clojure
 (ns water-controls.app
   (:require [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]))
+            [tech.thomascothran.pavlov.bprogram :as bp]))
 
 ;; bthreads are stateful, so always use a constructor
 (defn hot-water
@@ -61,9 +61,9 @@ Bthreads are composed in a behavioral program. Here is a simple example:
                {:request #{:cold-water}}
                {:request #{:cold-water}}]))
 
-;; Run an ephemeral bprogram
-@(bpe/execute! {:hot-water (hot-water)
-                :cold-water (cold-water)}
+;; Run a bprogram
+@(bp/execute! {:hot-water (hot-water)
+               :cold-water (cold-water)}
               {:subscribers ;; functions that receive every event
                {:logger (fn [event _] (println event))}})
 
@@ -73,7 +73,7 @@ Bthreads are composed in a behavioral program. Here is a simple example:
 ;; :cold-water
 ;; :cold-water
 ;; :cold-water
-;; {:type :tech.thomascothran.pavlov.bprogram.ephemeral/deadlock, :terminal true}
+;; {:type :pavlov/deadlock, :terminal true}
 ```
 
 When no more events can be selected, the bprogram emits a terminal deadlock event and stops.
@@ -93,10 +93,10 @@ Usually, you need to modify the existing code to add this new requirement. But w
                   :next-step :first})])) ;; <- restart at the top after hot water
 
 
-@(bpe/execute! {:hot-water (hot-water)
-                :cold-water (cold-water)
-                :interleave-hot-and-cold    ;; the only change to
-                (interleave-hot-and-cold)}  ;; existing code!
+@(bp/execute! {:hot-water (hot-water)
+               :cold-water (cold-water)
+               :interleave-hot-and-cold    ;; the only change to
+               (interleave-hot-and-cold)}  ;; existing code!
               {:subscribers {:logger (fn [event _] (println event))}})
 
 ;; :cold-water
@@ -105,7 +105,7 @@ Usually, you need to modify the existing code to add this new requirement. But w
 ;; :hot-water
 ;; :cold-water
 ;; :hot-water
-;; {:type :tech.thomascothran.pavlov.bprogram.ephemeral/deadlock, :terminal true}
+;; {:type :pavlov/deadlock, :terminal true}
 ```
 
 You should be familiar with the idea of requesting, waiting, and blocking events from the article [Behavioral Programming, by David Harel, Assaf Marron, and Gera Weiss](https://cacm.acm.org/research/behavioral-programming/). For a deeper introduction to the lifecycle of bthreads and how bids work, see [What is a bthread?](./doc/what-is-a-bthread.md). To explore groups of bthreads interactively, see [Navigating Behavioral Programs](./doc/navigating-bprograms.md).
@@ -173,31 +173,29 @@ Scenario has a few more capabilities (such as restarting at its first step). See
 ## Bprograms
 Bthreads are assembled into bprograms. The main purpose of a behavioral program is to select the next event, and notify all bthreads subscribed to that event. A bthread is subscribed to an event if it requested that exact event (compared with `=`), or if it is waiting on the event's type. See [What is a bthread?](doc/what-is-a-bthread.md#how-events-are-matched) for the matching rules.
 
-To run an ephemeral bprogram, use one of the two main API functions in `tech.thomascothran.pavlov.bprogram.ephemeral`:
+To run and interact with a bprogram, use `tech.thomascothran.pavlov.bprogram`:
 
-- `execute!`: returns a promise that is delivered when the bprogram terminates with the value of the terminal event. It allows you to call a bprogram like a function. By default it terminates on deadlock; pass `{:terminate-on-deadlock false}` to wait for external events or asynchronous IO outcomes instead. In that mode, use explicit terminal events and optionally `:kill-after` to bound execution.
-- `make-program!`: returns the bprogram itself. This lets you send it new events from the outside (i.e., not from bthreads).
+- `execute!`: runs a bprogram to completion and returns a promise (or `js/Promise` in CLJS/Squint) resolving to the terminal event. It allows you to call a bprogram like a function. By default it terminates on deadlock with `{:type :pavlov/deadlock, :terminal true}`; pass `{:terminate-on-deadlock false}` to wait for external events or asynchronous IO outcomes instead. In that mode, use explicit terminal events and optionally `:kill-after` to bound execution.
+- `make-program!`: creates and returns a long-running bprogram that you interact with via `submit-event!`, `subscribe!`, `unsubscribe!`, `stop!`, `kill!`, `stopped`, and `bthread->bids`.
 
-Bprograms have a simple algorithm for selecting the next event.
+Bthreads are always passed as a map of `{bthread-name bthread}`. Bprograms have a simple algorithm for selecting the next event.
 
 ### Event Selection Rules
 
-The bprogram will select an event according to the following rules:
+Each bid may declare a numeric `:priority` (higher numbers win; omitted or `nil` defaults to `0`; any real number including `##Inf` and `##-Inf` is supported). The bprogram selects an event according to these rules:
 
-1. Find the highest priority bthread which has requested at least one unblocked event
-2. Select the highest priority event requested by that bthread
+1. Find the highest bid `:priority` tier that has at least one unblocked requested event (if every bid in a higher tier is blocked or wait-only, selection falls through to the next lower tier)
+2. Select an unblocked requested event from that winning tier
 
-Bprograms use Clojure's collection semantics to determine priority order. Unordered collections (maps for bthreads and sets for requested events) have a non-deterministic priority. In most cases this is fine.
+Bids sharing the same winning `:priority` compete equally (non-deterministic at runtime; explored as branches in model checking and navigation). When you want a bthread to use a default priority other than `0` whenever its bids omit `:priority`, wrap it with `(b/with-priority n bthread)` (an explicit `:priority` on a bid still overrides the wrapper). When composing a subsystem that already uses multiple internal priority tiers (such as `+10`, `0`, and `-10`), wrap its bthreads with `(b/shift-priority delta bthread)` to shift every bid's effective priority by a finite `delta` while preserving its internal ordering.
 
-However, ordered collections (a sequence of bthread name, bthread pairs for bthreads; or a vector for requested events) can be used to impose a deterministic priority order.
+Within a single bid, `:request` uses Clojure's collection semantics: an unordered set (`#{...}`) gives its requested events equal priority, while an ordered vector (`[...]`) selects the first unblocked event in order.
 
 ## Internal and External Events
 
-All events requested by bthreads will be handled before external events.
+Queued external events submitted via `bp/submit-event!` (including `pavlov.io` replies) are requested at `bp/external-priority` (`-1000000`, configurable via `:external-event-priority`).
 
-This means that when an event is submitted to the bprogram, bthreads are notified, and any events they request are processed repeatedly until there are no outstanding requested events.
-
-At that point in time, the next external event will be processed.
+This means that when an external event is submitted to the bprogram, bthreads are notified, and any internal cascades—including negative domain fallback bids such as `:priority -10`—are processed to super-step quiescence before the next external event enters. In `execute!`, deadlock detection runs at `##-Inf` so no finite negative priority can sort below `:pavlov/deadlock`.
 
 ## Bthreads can spawn other bthreads
 
@@ -227,7 +225,7 @@ Watch out! Do not spawn from a literal step or a `def`:
               :bthreads {:child (make-child)}}])
 ```
 
-`(make-child)` runs once, when the scenario is built, so the step hands over the same instance every time it runs: in a loop, on a second spawn, or when the model checker explores a second path to it. A reused instance does not start over; it carries on from where it was. The model checker reports a spawned instance that was spawned before, on any explored path, as a `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` safety violation. Plain map bthreads keep no state and may be spawned any number of times.
+`(make-child)` runs once, when the scenario is built, so the step hands over the same instance every time it runs: in a loop, on a second spawn, or when the model checker explores a second path to it. A reused instance does not start over; it carries on from where it was. The model checker reports a spawned instance that was spawned before, on any explored path, as a `:pavlov/reused-bthread-instance` safety violation. Plain map bthreads keep no state and may be spawned any number of times.
 
 ## Bthread constructors
 `scenario` is the default way to create bthreads, and will likely be the best choice for 90% of the bthreads you need. However, in some cases, a different constructor can be useful:
@@ -374,7 +372,7 @@ When `:c` occurs, close the program.
   {:block #{:a}})
 ```
 
-Bthread one will request `:a`, but if `:a` is blocked, fall back to `:b`. (Ordered collections establish priority.)
+Bthread one will request `:a`, but if `:a` is blocked, fall back to `:b`. (An ordered vector in `:request` establishes priority within that bid.)
 
 ### Target responses
 
@@ -398,12 +396,11 @@ Often, you don't want to do blocking IO in bthreads. The same pattern works with
 
 Subscribers are functions that are called on every event. They are useful for logging and development tools. They may also be used for IO when you want to keep the bprogram itself pure. (However, depending on the use case, IO in bthreads can be fine.)
 
-Subscribers may be passed in when the bprogram is created:
+Subscribers may be passed in when the bprogram is created (or added and removed dynamically with `bp/subscribe!` and `bp/unsubscribe!`). Pass `:on-error` to customize how subscriber exceptions are handled without dropping the subscriber:
 
 ```clojure
 (require '[tech.thomascothran.pavlov.bthread :as b])
 (require '[tech.thomascothran.pavlov.bprogram :as bp])
-(require '[tech.thomascothran.pavlov.bprogram.ephemeral :as bpe])
 (require '[clojure.pprint :refer [pprint]])
 
 (def subscribers
@@ -411,9 +408,9 @@ Subscribers may be passed in when the bprogram is created:
              (pprint {:event event
                       :bthread->bid (bp/bthread->bids bprogram)}))})
 
-@(bpe/execute!
-   [[:bthread-1 (b/scenario [{:request #{:event-a}}])]
-    [:bthread-2 (b/scenario [{:request #{:event-b}}])]]
+@(bp/execute!
+   {:bthread-1 (b/scenario [{:request #{:event-a}}])
+    :bthread-2 (b/scenario [{:request #{:event-b}}])}
    {:subscribers subscribers})
 ```
 
@@ -472,16 +469,16 @@ Here is an example of how the tap subscriber can be used with [portal](https://g
 (require '[portal.api :as portal])
 (require '[tech.thomascothran.pavlov.bthread :as b])
 (require '[tech.thomascothran.pavlov.subscribers.tap :as taps])
-(require '[tech.thomascothran.pavlov.bprogram.ephemeral :as bpe])
+(require '[tech.thomascothran.pavlov.bprogram :as bp])
 
 ;; Set up portal
 (def p (portal/open))
 (add-tap #'portal/submit)
 
 ;; Run the program
-@(bpe/execute!
-   [[:bthread-1 (b/scenario [{:request #{:event-a}}])]
-    [:bthread-2 (b/scenario [{:request #{:event-b}}])]]
+@(bp/execute!
+   {:bthread-1 (b/scenario [{:request #{:event-a}}])
+    :bthread-2 (b/scenario [{:request #{:event-b}}])}
    {:subscribers {:tap taps/subscriber}}) ;; <- add the tap
 ```
 

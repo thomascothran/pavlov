@@ -125,7 +125,7 @@ Follow a whole path by specifying the branch event-types at decision points. `fo
 ;=> (:letters :numbers)
 ```
 
-The snapshot keeps per-bthread state stable per node as you navigate. External side effects are not part of this snapshot and won’t be reset when moving around.
+`:pavlov/bthreads-by-priority` is a descending map of `{priority #{bthread-names}}` showing which bthreads currently bid at each priority tier. The snapshot keeps per-bthread state stable per node as you navigate. External side effects are not part of this snapshot and won’t be reset when moving around.
 
 ## Branching with Environment Bthreads
 
@@ -143,13 +143,14 @@ Example environment bthreads:
    :pay-deposit (b/scenario [{:request #{{:type :initial-deposit-paid}}}])})
 ```
 
-Combine domain bthreads with environment bthreads in a single map (unordered keys imply equal priority among bthreads). The selection engine will:
-- Collect unblocked bids from all unblocked bthreads (since the collection is unordered)
-- For each selected bid, if the `:request` is a set, include each requested event as an alternative branch
+Combine domain bthreads with environment bthreads in a single map. By default, every bid has priority `0`, so all unblocked bids at the highest active priority tier compete equally. The selection engine will:
+- Find the highest bid `:priority` tier that has at least one unblocked requested event
+- Collect unblocked bids from every bthread in that winning tier
+- For each selected bid, if `:request` is a set, include each unblocked requested event as an alternative branch (if it is an ordered vector, only its first unblocked event)
 
 Then explore with `pnav/root`, listing `:pavlov/branches` and stepping with `pnav/to` or `pnav/follow` as above.
 
-Tip: If you want a single bthread to offer multiple alternatives at once, use a set in its `:request`. If you need multiple sources of alternatives (e.g., two independent environment influences), use a map for your bthreads so both bthreads are considered at a step.
+Tip: If you want a single bthread to offer multiple alternatives at once, use a set in its `:request`. If you need multiple independent sources of alternatives, keep their bids at the same `:priority` (default `0`). To make an urgent bid preempt lower-priority alternatives—or to model queued external inputs at `tech.thomascothran.pavlov.bprogram/external-priority`—set `:priority` on the bid or wrap the bthread with `b/with-priority`.
 
 ## Practical Workflow for LLMs (clojure-mcp)
 
@@ -169,7 +170,7 @@ Tip: If you want a single bthread to offer multiple alternatives at once, use a 
 - No branch found: `pnav/to` returns `nil` when there is no branch with the given event-type at the current node (or `pnav/follow` returns a node with `:pavlov/event` `nil` at the end).
 - Unexpected single-path advancement: `pnav/follow` auto-advances when exactly one branch exists (even if the event is not in the list provided); you only need to provide event-types when there are multiple options.
 - Side effects: Navigation keeps bthread state consistent per node but does not undo external side effects.
-- Priority and ordering: Ordered collections favor a single highest-priority bthread and event; unordered collections (sets, maps) allow multiple alternatives and are useful for branching during exploration.
+- Priority and ordering: Higher numeric bid `:priority` (or `b/with-priority`) preempts lower-priority bids, and an ordered vector in `:request` favors its first unblocked event. Equal bid priorities (default `0`) and set `:request`s allow multiple alternatives and are useful for branching during exploration.
 
 ## References in Code
 

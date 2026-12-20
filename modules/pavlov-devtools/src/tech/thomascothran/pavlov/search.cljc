@@ -1,11 +1,13 @@
 (ns tech.thomascothran.pavlov.search
   (:refer-clojure :exclude [ancestors])
-  (:require [tech.thomascothran.pavlov.event.selection :as selection]
-            [tech.thomascothran.pavlov.event :as event]
-            [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.bprogram.state :as state]
-            [tech.thomascothran.pavlov.bid.proto :as bid]
+  (:require [tech.thomascothran.pavlov.bid.proto :as bid]
             [tech.thomascothran.pavlov.bprogram.notification :as notification]
+            [tech.thomascothran.pavlov.bprogram.state :as state]
+            [tech.thomascothran.pavlov.bthread :as b]
+            [tech.thomascothran.pavlov.bthread-map :as bthread-map]
+            [tech.thomascothran.pavlov.defaults]
+            [tech.thomascothran.pavlov.event :as event]
+            [tech.thomascothran.pavlov.event.selection :as selection]
             [tech.thomascothran.pavlov.search.interner :as interner]
             [tech.thomascothran.pavlov.search.spawn :as spawn])
   #?(:clj (:import [clojure.lang PersistentQueue])))
@@ -161,13 +163,15 @@
   (let [saved-bthread-states (:saved-bthread-states wrapped)
         state (:bprogram/state wrapped)
         bthread->bid (get state :bthread->bid)
-        bthreads-by-priority (get state :bthreads-by-priority)
-        branches (selection/prioritized-events bthreads-by-priority
-                                               bthread->bid)]
+        requests-by-priority (get state :requests-by-priority
+                                  (get state :bthreads-by-priority))
+        branches (selection/prioritized-events requests-by-priority
+                                               bthread->bid
+                                               (get state :blocks {}))]
     (mapv (fn [event]
             (restore-bthread-states state saved-bthread-states)
             (let [notified (notification/bthreads-to-notify state event)
-                  next-state (state/step state event)
+                  next-state (state/step state event notified)
                   next-state (spawn/mark next-state
                                          (spawn/step-error! registry state
                                                             notified next-state))
@@ -201,7 +205,8 @@
   "Create a StateNavigator for the behavioral program."
   [all-bthreads]
   ;; Initialize the state first, which advances bthreads
-  (let [registry (spawn/make-registry)
+  (let [all-bthreads (bthread-map/coerce "search/make-navigator" all-bthreads)
+        registry (spawn/make-registry)
         initial-state (state/init all-bthreads)
         initial-state (spawn/mark initial-state
                                   (spawn/init-error! registry all-bthreads

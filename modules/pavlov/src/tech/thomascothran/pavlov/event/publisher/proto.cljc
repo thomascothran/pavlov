@@ -3,6 +3,7 @@
 (defprotocol Publisher
   (start! [this])
   (stop! [this])
-  (notify! [this event bthread->bid])
+  (notify! [this event bprogram])
   (subscribe! [this key f])
+  (unsubscribe! [this key])
   (listeners [this]))

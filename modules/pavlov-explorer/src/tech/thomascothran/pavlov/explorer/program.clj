@@ -18,9 +18,10 @@
   The program is explored with `graph/->lts`, the same way the model checker
   explores it."
   (:require [clojure.repl :as repl]
-            [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bid :as bid]
             [tech.thomascothran.pavlov.event :as e]
-            [tech.thomascothran.pavlov.graph :as graph]))
+            [tech.thomascothran.pavlov.graph :as graph]
+            [tech.thomascothran.pavlov.model.check :as check]))
 
 (defn program-id
   "The entry's id as it appears in a page address."
@@ -35,12 +36,6 @@
   [event]
   (format "%08x" (hash event)))
 
-(defn- all-bthreads
-  "Same assembly order as `model.check/assemble-all-bthreads`."
-  [{:keys [bthreads environment-bthreads safety-bthreads]}]
-  (reduce into (if (sequential? bthreads) [] {})
-          [safety-bthreads environment-bthreads bthreads]))
-
 (def role-order [:rule :environment :safety :spawned])
 
 (defn- roles
@@ -54,12 +49,14 @@
   [{:keys [bthread->bid saved-bthread-states]}]
   (into {}
         (map (fn [[bthread-name state]]
-               (let [bid (get bthread->bid bthread-name)]
+               (let [{:keys [priority request wait-on block]}
+                     (bid/->map (get bthread->bid bthread-name))]
                  [bthread-name
                   {:state state
-                   :request (set (some-> bid bid/request))
-                   :wait-on (set (some-> bid bid/wait-on))
-                   :block (set (some-> bid bid/block))}])))
+                   :priority priority
+                   :request (set request)
+                   :wait-on (set wait-on)
+                   :block (set block)}])))
         saved-bthread-states))
 
 (defn- source-of
@@ -83,13 +80,13 @@
     :root            - id of the starting node
     :roles           - bthread name -> :rule, :environment or :safety
     :sources         - bthread name -> source text, where available
-    :nodes           - node id -> bthread name -> {:state :request :wait-on :block}
+    :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block}
     :out             - node id -> vector of edges leaving it, each
                        {:from :to :event :fingerprint :type :terminal?
                         :violation? :requested-by}"
   [entry]
   (let [config ((:make-config entry))
-        lts (graph/->lts (all-bthreads config)
+        lts (graph/->lts (check/assemble-bthreads config)
                          {:max-nodes (:max-nodes config default-max-nodes)})
         edges (mapv (fn [{:keys [from event] :as edge}]
                       (assoc edge

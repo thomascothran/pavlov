@@ -4,7 +4,7 @@ Use safety bthreads to state invariants and policy bthreads to add blocking or c
 
 ## Safety bthreads
 
-Safety bthreads monitor the trace and request an event with `:invariant-violated true` when a forbidden condition appears.
+Safety bthreads monitor the trace and request an event with `:invariant-violated true` when a forbidden condition appears. `model.check/check` automatically wraps `:safety-bthreads` with `(b/with-priority ##Inf bt)` so higher-priority domain bids cannot starve violation events once triggered (wait-only safety bids have no priority effect).
 
 ```clojure
 (ns your.domain.safety
@@ -56,3 +56,5 @@ Policy bthreads let you constrain scenarios additively. They are useful when one
 Both examples keep waiting for `:foo/found` and use `:next-step :current` to handle each notification with the same function. The event-type check prevents their own requested events from triggering the rule again.
 
 The policy example blocks `:foo/colorize` without modifying the scenario namespace. That is the core benefit: additive constraints with low co-change.
+
+Prefer explicit `:block` and `:wait-on` for behavioral ordering between scenarios. Reach for bid `:priority` (or `b/with-priority` for a single default tier, and `b/shift-priority` to shift a multi-tier subsystem while preserving its internal tier order) only when you genuinely need urgent preemption (positive priority) or a fallback that runs only after normal domain work settles (negative priority).

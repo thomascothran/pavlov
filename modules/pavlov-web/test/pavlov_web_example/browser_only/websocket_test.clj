@@ -1,8 +1,7 @@
 (ns pavlov-web-example.browser-only.websocket-test
   (:require [clojure.test :refer [deftest is testing]]
             [ring.websocket]
-            [tech.thomascothran.pavlov.bprogram :as bp]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]))
+            [tech.thomascothran.pavlov.bprogram :as bp]))
 
 (def websocket-make-bthreads-var
   'pavlov-web-example.browser-only.websocket/make-bthreads)
@@ -20,7 +19,7 @@
 (deftest make-bthreads-turns-initialize-click-into-send-event-for-button-text
   (let [make-bthreads (requiring-resolve websocket-make-bthreads-var)
         !selected-events (atom [])
-        program (bpe/make-program! (make-bthreads))]
+        program (bp/make-program! (make-bthreads))]
     (bp/subscribe! program
                    ::capture
                    (fn [selected-event _]
@@ -35,7 +34,7 @@
 (deftest make-bthreads-unwraps-server-websocket-wrapper-event-before-handling-initialize-click
   (let [make-bthreads (requiring-resolve websocket-make-bthreads-var)
         !selected-events (atom [])
-        program (bpe/make-program! (make-bthreads))]
+        program (bp/make-program! (make-bthreads))]
     (bp/subscribe! program
                    ::capture
                    (fn [selected-event _]

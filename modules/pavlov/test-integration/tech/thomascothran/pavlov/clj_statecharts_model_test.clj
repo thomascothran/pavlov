@@ -167,6 +167,21 @@
                                                        (throw (ex-info "broken bid" {})))}}})}
                  :max-nodes 10})
         violation (first (:safety-violations result))]
-    (is (= ::b/unhandled-step-fn-error (get-in violation [:event :type])))
+    (is (= :pavlov/unhandled-step-fn-error (get-in violation [:event :type])))
     (is (true? (get-in violation [:event :terminal])))
+    (is (not (:truncated result)))))
+
+(deftest invariant-violated-preempts-high-priority-domain-bthread
+  (let [result (check/check
+                {:bthreads
+                 {:chart (sc/bthread
+                          {:id :safety :initial :ok
+                           :states {:ok {:on {:trigger :bad}}
+                                    :bad {::sc/invariant-violated true}}})
+                  :driver (b/bids [{:request #{:trigger} :priority 100}
+                                   {:request #{{:type :done :terminal true}} :priority 100}])}
+                 :max-nodes 10})
+        violation (first (:safety-violations result))]
+    (is (= ::sc/invariant-violated (get-in violation [:event :type])))
+    (is (= [:trigger] (mapv event/type (:path violation))))
     (is (not (:truncated result)))))

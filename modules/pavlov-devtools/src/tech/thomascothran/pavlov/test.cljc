@@ -18,8 +18,8 @@
   effecting bthreads
 
   "
-  (:require [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
-            [tech.thomascothran.pavlov.bprogram :as bp]
+  (:require [tech.thomascothran.pavlov.bprogram :as bp]
+            [tech.thomascothran.pavlov.bthread-map :as bthread-map]
             [tech.thomascothran.pavlov.event :as e]))
 
 (defn passes?
@@ -71,11 +71,11 @@
   Example
   -------
   (let [bthreads
-        [[:event-a (b/scenario [{:request #{:event-a}}])]
-         [:event-b (b/scenario [{:wait-on #{:event-a}}
-                            {:request #{:event-b}}])]
-         [:event-c (b/scenario [{:wait-on #{:event-b}}
-                            {:request #{:event-c}}])]]]
+        {:event-a (b/scenario [{:request #{:event-a}}])
+         :event-b (b/scenario [{:wait-on #{:event-a}}
+                               {:request #{:event-b}}])
+         :event-c (b/scenario [{:wait-on #{:event-b}}
+                               {:request #{:event-c}}])}]
      (ptest/scenario bthreads [:event-a :event-b :event-c]))
 
 
@@ -86,14 +86,16 @@
   the model checker in that case.
   "
   [bthreads scenario & [config]]
-  (let [!events (atom [])
+  (let [bthreads (bthread-map/coerce "test/scenario" bthreads)
+        !events (atom [])
         event-logger (fn [event program-state]
                        (swap! !events conj
                               [event
                                (bp/bthread->bids program-state)]))
-        config' (assoc config
-                       :subscribers {:event-logger event-logger})
-        _ @(bpe/execute! bthreads config')]
+        config' (assoc-in (or config {})
+                          [:subscribers :event-logger]
+                          event-logger)
+        _ @(bp/execute! bthreads config')]
 
     (loop [processed-events    []
            remaining-scenarios scenario

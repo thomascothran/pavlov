@@ -15,7 +15,7 @@
     (get-in event [:dom/input :value] "")))
 
 (defn- make-page-bthreads []
-  (into [[:mirror-input
+  (merge {:mirror-input
           (b/on-any #{:browser-only/input
                       :browser-only/reset}
                     (fn [event]
@@ -23,8 +23,8 @@
                                    :selector status-selector
                                    :kind :set
                                    :member "textContent"
-                                   :value (status-text event)}}}))]]
-        (datagrid.in-memory/make-bthreads)))
+                                   :value (status-text event)}}}))}
+         (datagrid.in-memory/make-bthreads)))
 
 (defn init!
   ([]

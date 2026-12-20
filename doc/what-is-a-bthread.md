@@ -16,7 +16,7 @@ This matters most when spawning: a bthread given in `:bthreads` must be a new in
 
 ## Lifecycle and bids
 
-A bthread is always invoked through `tech.thomascothran.pavlov.bthread/notify!`. You will never call `notify!` directly in your application code. Instead, you will create a behavioral program, and it will handle calling `notify!` on each bthread as events are dispatched. See, for example, `tech.thomascothran.pavlov.bprogram.ephemeral/execute!`.
+A bthread is always invoked through `tech.thomascothran.pavlov.bthread/notify!`. You will never call `notify!` directly in your application code. Instead, you will create a behavioral program, and it will handle calling `notify!` on each bthread as events are dispatched. See, for example, `tech.thomascothran.pavlov.bprogram/execute!`.
 
 However, `notify!` is very useful at the REPL and in tests.
 
@@ -101,27 +101,34 @@ A bthread given in `:bthreads` must be a new instance each time it is spawned. B
 
 A literal step such as `{:bthreads {:child (make-child)}}` calls `make-child` once, when the scenario is built, and hands over that same instance every time the step runs. The step can run more than once: in a loop, when the parent spawns again, or when the model checker explores a second path to it. A reused instance does not start over. It carries on from where it was, and may run a later step with a `nil` event.
 
-Running a program does not check for this, but the model checker does. It reports a spawned instance that was spawned before, on any explored path, or that is spawned under two names at once, as a safety violation: a terminal `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event, with `:bthread-name`, `:parent` (when known), a `:message` and `:invariant-violated true`, and the path that led to it. Plain map bthreads keep no state, so the same map may be spawned any number of times.
+Running a program does not check for this, but the model checker does. It reports a spawned instance that was spawned before, on any explored path, or that is spawned under two names at once, as a safety violation: a terminal `:pavlov/reused-bthread-instance` event, with `:bthread-name`, `:parent` (when known), a `:message` and `:invariant-violated true`, and the path that led to it. Plain map bthreads keep no state, so the same map may be spawned any number of times.
 
-The behavioral program collects the bids from every active bthread, filters out any events that are currently blocked, and then selects the highest-priority unblocked event.
+The behavioral program collects the bids from every active bthread, filters out any events that are currently blocked, and then selects an unblocked event from the highest-priority active bid tier.
 
-Bthreads have priority amongst themselves when they are provided in an ordered collection of name/bthread pairs:
-
-```clojure
-(def bthreads
-  [[:bthread-a (make-bthread-a)]   ;; a has priority
-   [:bthread-b (make-bthread-b)]])
-```
-
-If bthreads are provided in a map, they have equal priority and one is selected non-deterministically:
+Bthreads are always passed to a behavioral program as a map of `{bthread-name bthread}`. By default, every bid has priority `0`, so bids compete equally (selected non-deterministically at runtime, or explored as branches during model checking):
 
 ```clojure
-(def bthreads
-  {:bthread-a (make-bthread-a)   ;; no priority, selected non-deterministically
-   :bthread-b (make-bthread-b)})
+(defn make-bthreads
+  []
+  {:bthread-a (make-bthread-a)   ;; default bid priority 0
+   :bthread-b (make-bthread-b)}) ;; default bid priority 0
 ```
 
-Requests have a priority order too. Once the highest-priority bthread with an unblocked request is chosen, one of its requested events is selected. If the request is unordered (a set), one of the requested events is selected non-deterministically. If the request is ordered (a vector or list), the first unblocked event in the request is selected.
+When a bid needs higher or lower priority, set a numeric `:priority` directly on the bid (higher numbers win; negative numbers act as fallbacks). If every bid in a higher tier is blocked or wait-only, selection falls through to the next lower tier. To give a bthread a non-zero default priority whenever its bids omit `:priority`, wrap it with `b/with-priority`:
+
+```clojure
+(defn make-urgent-bthread
+  []
+  (b/scenario [{:request #{:alert} :priority 10} ;; urgent on this step only
+               {:request #{:log}}]))             ;; returns to default 0
+
+(defn make-prioritized-bthreads
+  []
+  {:bthread-a (b/with-priority 1 (make-bthread-a)) ;; defaults to priority 1
+   :bthread-b (make-bthread-b)})                   ;; defaults to priority 0
+```
+
+Requests within a single bid have a priority order too. Once a bid in the winning priority tier is chosen, one of its requested events is selected. If `:request` is unordered (a set), one of its unblocked requested events is selected non-deterministically. If `:request` is ordered (a vector or list), the first unblocked event in the request is selected.
 
 ```clojure
 (defn make-bthread-a

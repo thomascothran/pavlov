@@ -8,7 +8,7 @@
             [tech.thomascothran.pavlov.search :as search]))
 
 (def ^:private reused-bthread-instance
-  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+  :pavlov/reused-bthread-instance)
 
 (defn- lts-errors
   [bthreads]
@@ -65,13 +65,13 @@
     (is (= {:lts expected :navigator expected}
            (error-keys
             (errors #(let [shared (make-waiting-child)]
-                       [[:starter (make-starter)]
-                        [:parent (make-respawner (constantly shared))]])))))))
+                       {:starter (make-starter)
+                        :parent (make-respawner (constantly shared))})))))))
 
 (deftest respawning-new-instances-passes
   (is (= {:lts [] :navigator []}
-         (errors #(vector [:starter (make-starter)]
-                          [:parent (make-respawner make-waiting-child)])))))
+         (errors #(hash-map :starter (make-starter)
+                            :parent (make-respawner make-waiting-child))))))
 
 (deftest literal-spawn-reached-by-two-paths-is-reported
   (testing "A spawn-only parent leaves no bid, so the parent is not named"
@@ -98,16 +98,16 @@
          (into #{} (map :bthread-name)
                (lts-errors
                 (let [worker (make-waiting-child)]
-                  [[:worker worker]
-                   [:parent (b/scenario [{:request #{:start}}
-                                         (fn [_]
-                                           {:bid {:bthreads {:copy worker}}})])]]))))))
+                  {:worker worker
+                   :parent (b/scenario [{:request #{:start}}
+                                        (fn [_]
+                                          {:bid {:bthreads {:copy worker}}})])}))))))
 
 (deftest spawning-one-instance-under-two-names-is-reported
   (let [{:keys [lts navigator]}
         (errors #(let [shared (make-waiting-child)]
-                   [[:parent (b/scenario
-                              [(fn [_] {:bid {:bthreads {:a shared :b shared}}})])]]))]
+                   {:parent (b/scenario
+                             [(fn [_] {:bid {:bthreads {:a shared :b shared}}})])}))]
     (is (= 1 (count lts) (count navigator)))
     (is (contains? #{:a :b} (:bthread-name (first lts))))))
 
@@ -118,15 +118,15 @@
 (deftest plain-map-bthreads-can-be-spawned-repeatedly
   (let [child {:wait-on #{:go}}]
     (is (= {:lts [] :navigator []}
-           (errors #(vector [:starter (make-starter)]
-                            [:parent (b/scenario
-                                      [{:wait-on #{:start}}
-                                       (fn [_]
-                                         {:bid {:wait-on #{:start}
-                                                :bthreads {:child child
-                                                           :twin child}}
-                                          :next-step :current})])]
-                            [:top child]))))))
+           (errors #(hash-map :starter (make-starter)
+                              :parent (b/scenario
+                                       [{:wait-on #{:start}}
+                                        (fn [_]
+                                          {:bid {:wait-on #{:start}
+                                                 :bthreads {:child child
+                                                            :twin child}}
+                                           :next-step :current})])
+                              :top child))))))
 
 (deftest every-constructor-can-be-spawned-new
   (doseq [[constructor make-child]
@@ -138,6 +138,6 @@
            :request-each #(b/request-each #{:go})
            :map (constantly {:wait-on #{:go}})}]
     (is (= {:lts [] :navigator []}
-           (errors #(vector [:starter (make-starter)]
-                            [:parent (make-respawner make-child)])))
+           (errors #(hash-map :starter (make-starter)
+                              :parent (make-respawner make-child))))
         (str constructor " is a new instance when spawned"))))

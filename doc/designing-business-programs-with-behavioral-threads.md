@@ -22,13 +22,13 @@ Behavioral programs (bprograms) compose bthreads and wire up the events so that 
 
 The next event is selected with the following algorithm:
 
-- Find all the bthreads that are requesting unblocked events
-- Order the bthreads in priority order, and select the highest priority bthread
-- Order the unblocked requested events from that highest priority bthread, and select the one with the highest priority
+- Find all active bids requesting unblocked events
+- Pick the highest numeric bid `:priority` tier among them (omitted `:priority` defaults to `0`; higher numbers win)
+- Select an unblocked requested event from a bid in that winning tier (if the bid's `:request` is an ordered vector, pick its first unblocked event; if it is a set, pick non-deterministically)
 
-If the bthreads or events are of equal priority, the selection is non-deterministic.
+If multiple bids share the winning priority—or a bid requests a set of events—the selection is non-deterministic.
 
-Priority order is determined by the collection. If an ordered collection is used, the bids or events are ordered with the highest priority first. If the collection is unordered, then all items have equal priority.
+Bthreads are always passed as a map of `{bthread-name bthread}`. Express priority between bids with numeric `:priority` on a bid, or wrap a bthread with `b/with-priority` when you want a default priority other than `0`. Within a single bid, an ordered vector `:request` prioritizes earlier events over later ones, while a set `:request` gives them equal priority.
 
 Let's take two bthreads:
 
@@ -38,24 +38,24 @@ Let's take two bthreads:
 (defn make-bthread-a
   []
   ;; b/scenario creates a bthread that advances through the bids in order
-  (b/scenario [{:request #{:event-1 :event-2}}])) ;; <- non-deterministic
+  (b/scenario [{:request #{:event-1 :event-2}}])) ;; <- equal priority (non-deterministic)
 
 (defn make-bthread-b
   []
-  (b/scenario [{:request [:event-3 :event-4]}])) ;; <- ordered priority
+  (b/scenario [{:request [:event-3 :event-4]}])) ;; <- ordered within this bid
 
 (defn make-bthreads-with-priority
   []
-  [[:bthread-a (make-bthread-a)]
-   [:bthread-b (make-bthread-b)]])
+  {:bthread-a (b/with-priority 1 (make-bthread-a)) ;; priority 1 beats default 0
+   :bthread-b (make-bthread-b)})
 
 (defn make-bthreads-without-priority
   []
-  {:bthread-a (make-bthread-a)
-   :bthread-b (make-bthread-b)})
+  {:bthread-a (make-bthread-a)   ;; default priority 0
+   :bthread-b (make-bthread-b)}) ;; default priority 0
 ```
 
-Most of the time, you do not need a priority order. By making requests for events of equal priority, we can create a *branch* in execution paths.
+Most of the time, you do not need explicit priorities. By leaving bids at the default priority `0`, competing requests create a *branch* in execution paths.
 
 ### Program Lifecycle
 
@@ -64,7 +64,7 @@ The behavioral program will continue to select the next event and then notify ea
 1. there are no requested, unblocked events, or
 2. an event is selected that has `:terminal` set to `true`
 
-At that point, if you used `tech.thomascothran.pavlov.bprogram.ephemeral/execute!`, the promise will be delivered with the terminal event. In the case of there being no remaining events, a deadlock event is delivered. In the case of a `:terminal` event, that terminal event is delivered.
+At that point, if you used `tech.thomascothran.pavlov.bprogram/execute!`, the promise will be delivered with the terminal event. When no remaining events can be selected, a terminal `:pavlov/deadlock` event is delivered. When a `:terminal` event is selected, that terminal event is delivered.
 
 Generally, you want to use a `:terminal` event to close the bprogram. Bprograms may be executed as a function call.
 
@@ -195,7 +195,7 @@ We request events that happen when the customer submits their application and wh
 
 Note that we are using these environment bthreads to *simulate* events; we would not use these bthreads outside of a test context.
 
-Because the bthreads are in an unordered map, they have equal priority, so their requests compete: either event can happen first. Each such choice is a branch, which lets us use Pavlov's bthread explorer to click through the execution paths of our application.
+Because both bthreads use the default bid priority (`0`), their requests compete equally: either event can happen first. Each such choice is a branch, which lets us use Pavlov's bthread explorer to click through the execution paths of our application.
 
 #### Pavlov Bprogram Visualizer
 

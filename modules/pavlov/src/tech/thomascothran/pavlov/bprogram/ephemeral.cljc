@@ -1,5 +1,8 @@
-(ns tech.thomascothran.pavlov.bprogram.ephemeral
-  "Run behavioral programs (bprograms) that coordinate bthreads.
+(ns ^:deprecated tech.thomascothran.pavlov.bprogram.ephemeral
+  "Deprecated. Will be superseded by `tech.thomascothran.pavlov.bprogram`
+   with map-only bthread collections and bid-level `:priority`.
+
+   Run behavioral programs (bprograms) that coordinate bthreads.
 
    This namespace provides two main entry points:
 
@@ -92,7 +95,7 @@
             [tech.thomascothran.pavlov.event.publisher.defaults :as pub-default]
             [tech.thomascothran.pavlov.event.publisher.proto :as pub]
             [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.bprogram.state
+            [tech.thomascothran.pavlov.bprogram.deprecated.state
              :as state])
   #?(:clj (:import (java.util.concurrent LinkedBlockingQueue)
                    (java.util.concurrent Executors TimeUnit))))
@@ -111,8 +114,8 @@
 ;; external events  |
 ;; =================|
 
-(def external-events-submitted
-  "Type of the event that carries externally submitted events, in order under
+(def ^:deprecated external-events-submitted
+  "Deprecated. Type of the event that carries externally submitted events, in order under
   `:events`, to the external events bthread."
   :pavlov/external-events-submitted)
 
@@ -123,10 +126,12 @@
 
 (defn- remove-first
   [v x]
-  (let [i (reduce-kv (fn [_ i y] (when (= x y) (reduced i))) nil v)]
-    (if i
-      (into (subvec v 0 i) (subvec v (inc i)))
-      v)))
+  (let [n (count v)]
+    (loop [i 0]
+      (cond
+        (== i n) v
+        (= x (nth v i)) (into (subvec v 0 i) (subvec v (inc i)))
+        :else (recur (inc i))))))
 
 (defn- make-external-events-bthread
   "Requests every externally submitted event until it is selected.
@@ -270,8 +275,8 @@
                     (when-not (= kill-signal next-event)
                       (recur next-event)))))))))
 
-(defn kill!
-  "Force-terminate a running program.
+(defn ^:deprecated kill!
+  "Deprecated. Force-terminate a running program.
 
    CLJ programs may have an event-loop future blocked waiting for external
    input. Force-kill realizes the killed promise first, then enqueues a private
@@ -327,6 +332,8 @@
                    (stopped [_] stopped)
                    (subscribe! [_ k f]
                      (pub/subscribe! publisher k f))
+                   (unsubscribe! [_ k]
+                     (pub/unsubscribe! publisher k))
                    (submit-event! [this event]
                      (submit-event! this program-opts
                                     (external-events-submission [event])))
@@ -340,8 +347,8 @@
                (submit-event! bprogram program-opts next-event)))
     bprogram))
 
-(defn make-program!
-  "Create a long-running behavioral program from bthreads.
+(defn ^:deprecated make-program!
+  "Deprecated. Create a long-running behavioral program from bthreads.
 
   Use this when you need to interact with the program over time via
   `submit-event!`, `subscribe!`, or `stop!`. For simpler fire-and-forget
@@ -394,8 +401,8 @@
   ([named-bthreads opts]
    (make-program* (with-external-events named-bthreads) opts)))
 
-(defn execute!
-  "Execute a behavioral program and return a promise of the terminal event.
+(defn ^:deprecated execute!
+  "Deprecated. Execute a behavioral program and return a promise of the terminal event.
 
   This is the simplest way to run a bprogram. It handles the full lifecycle:
   starts the program, runs until termination, and returns the final event.

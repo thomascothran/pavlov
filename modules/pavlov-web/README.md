@@ -7,13 +7,12 @@ Compose the pending-state bthread with a Fetch handler registered through
 
 ```clojure
 (require '[tech.thomascothran.pavlov.bprogram :as bp]
-         '[tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
          '[tech.thomascothran.pavlov.io :as io]
          '[tech.thomascothran.pavlov.web.fetch :as fetch])
 
 (def program
-  (bpe/make-program!
-   [[:fetch-state (fetch/make-fetch-bthread)]]
+  (bp/make-program!
+   {:fetch-state (fetch/make-fetch-bthread)}
    {:subscribers
     {:http (io/make-subscriber!
             {:pavlov.web.fetch/request

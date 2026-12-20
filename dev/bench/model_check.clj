@@ -283,7 +283,7 @@
 (defn- check-bthreads
   "Bthreads assembled exactly as `check/check` does."
   [cfg]
-  (#'check/assemble-all-bthreads cfg))
+  (check/assemble-bthreads cfg))
 
 ;; ---------------------------------------------------------------------------
 ;; Implementations

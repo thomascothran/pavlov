@@ -1,7 +1,6 @@
 (ns tech.thomascothran.pavlov.web.fetch-test
   (:require [cljs.test :refer [async deftest is]]
             [tech.thomascothran.pavlov.bprogram :as bp]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as bpe]
             [tech.thomascothran.pavlov.bprogram.proto :as proto]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.io :as io]
@@ -39,7 +38,7 @@
     (is (= {:wait-on #{:pavlov.web.fetch/request}
             :request #{{:type :task-form/submit-pending
                         :request/id "request-123"}}
-            :block #{} :hot nil :bthreads nil}
+            :block #{}}
            (b/notify! bthread request-event)))))
 
 (deftest fetch-subscriber-routes-requests-through-io-dispatch
@@ -165,10 +164,10 @@
                              (fn [& args]
                                (swap! !calls conj args)
                                (js/Promise.reject (js/Error. "offline"))))})
-               program (bpe/make-program!
-                        [[:fetch-state (fetch/make-fetch-bthread)]
-                         [:request (b/on :submit
-                                         (fn [_] {:request #{request-event}}))]]
+               program (bp/make-program!
+                        {:fetch-state (fetch/make-fetch-bthread)
+                         :request (b/on :submit
+                                        (fn [_] {:request #{request-event}}))}
                         {:subscribers {:fetch subscriber
                                        :record (fn [event _]
                                                  (swap! !selected conj (event/type event)))}})]
@@ -188,12 +187,12 @@
 (deftest blocked-request-does-not-start-fetch
   (async done
          (let [!calls (atom [])
-               program (bpe/make-program!
-                        [[:fetch-state (fetch/make-fetch-bthread)]
-                         [:request (b/on :submit
-                                         (fn [_] {:request #{request-event}}))]
-                         [:block (b/step (fn [_ _]
-                                           [nil {:block #{:pavlov.web.fetch/request}}]))]]
+               program (bp/make-program!
+                        {:fetch-state (fetch/make-fetch-bthread)
+                         :request (b/on :submit
+                                        (fn [_] {:request #{request-event}}))
+                         :block (b/step (fn [_ _]
+                                          [nil {:block #{:pavlov.web.fetch/request}}]))}
                         {:subscribers
                          {:fetch (io/make-subscriber!
                                   {:pavlov.web.fetch/request

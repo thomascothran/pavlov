@@ -4,6 +4,7 @@
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.model.check.liveness :as liveness]
             [tech.thomascothran.pavlov.nav :as pnav]
+            [tech.thomascothran.pavlov.bid.proto :as bid]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.event :as event]))
 
@@ -14,10 +15,10 @@
 
 (defn make-branching-bthreads
   []
-  [[:chooser (b/bids [{:request #{:branch/a :branch/b :branch/c}}])]
-   [:branch-b (b/on :branch/b (constantly {:request #{:branch/b-1}}))]
-   [:branch-c-advance (b/on :branch/c (constantly {:request #{:branch/c-1}}))]
-   [:branch-c-finish (b/on :branch/c-1 (constantly {:request #{:branch/c-2}}))]])
+  {:chooser (b/bids [{:request #{:branch/a :branch/b :branch/c}}])
+   :branch-b (b/on :branch/b (constantly {:request #{:branch/b-1}}))
+   :branch-c-advance (b/on :branch/c (constantly {:request #{:branch/c-1}}))
+   :branch-c-finish (b/on :branch/c-1 (constantly {:request #{:branch/c-2}}))})
 
 (defn make-bthreads-simple-linear
   "Create a single bthread that requests :a then :b then completes."
@@ -423,14 +424,15 @@
 (deftest test-spawning-bthreads
   (let [bthread-a (b/bids [(fn [_]
                              {:bthreads {:bthread-b (b/bids [{:request #{:b}}])}
-                              :request #{:d}})])
+                              :request #{:d}
+                              :priority 1})])
         bthread-c (b/bids [{:wait-on #{:b}}
                            {:request #{:c}}])
         bthread-d (b/bids [{:wait-on #{:e}}
                            {:request #{:e}}])
-        graph (graph/->lts [[:bthread-a bthread-a]
-                            [:bthread-c bthread-c]
-                            [:bthread-d bthread-d]])]
+        graph (graph/->lts {:bthread-a bthread-a
+                            :bthread-c bthread-c
+                            :bthread-d bthread-d})]
     (is (= 4 (count (get graph :nodes))))
     (is (= #{:b :c :d}
            (into #{}
@@ -494,3 +496,126 @@
              root-events))
       (is (= 27 (count (:nodes lts)))
           "Each of 3 customers is independently waiting, ordered, or served"))))
+
+(deftest lts-branches-only-within-highest-unblocked-priority-tier
+  (testing "Higher priority tier preempts lower tier while branching within the winning tier"
+    (let [lts (graph/->lts {:hi-a (b/bids [{:request #{:a} :priority 10}])
+                            :hi-b (b/bids [{:request #{:b} :priority 10}])
+                            :lo (b/bids [{:request #{:c} :priority 0}])}
+                           {})
+          root-events (into #{} (comp (filter #(= (:root lts) (:from %)))
+                                      (map :event))
+                            (:edges lts))
+          root-node (get-in lts [:nodes (:root lts)])]
+      (is (= #{:a :b} root-events))
+      (is (= {10 #{:hi-a :hi-b} 0 #{:lo}}
+             (:bthreads-by-priority root-node)))))
+
+  (testing "When every request in a higher tier is blocked, LTS falls through to the next tier"
+    (let [lts (graph/->lts {:hi (b/bids [{:request #{:blocked-hi} :priority 10}])
+                            :blocker {:block #{:blocked-hi}}
+                            :lo (b/bids [{:request #{:fallback} :priority 0}])}
+                           {})
+          root-events (into #{} (comp (filter #(= (:root lts) (:from %)))
+                                      (map :event))
+                            (:edges lts))]
+      (is (= #{:fallback} root-events))))
+
+  (testing "Legacy vector of [name bthread] pairs is coerced via into {} at equal priority"
+    (let [lts (graph/->lts [[:a (b/bids [{:request #{:a}}])]
+                            [:b (b/bids [{:request #{:b}}])]]
+                           {})
+          root-events (into #{} (comp (filter #(= (:root lts) (:from %)))
+                                      (map :event))
+                            (:edges lts))]
+      (is (= #{:a :b} root-events))))
+
+  (testing "Malformed non-pair vector collections are still rejected"
+    (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                 (graph/->lts [:not-a-pair])))))
+
+(deftest lts-deduplicates-co-requested-events-in-winning-tier
+  (let [lts (graph/->lts {:a (b/bids [{:request #{:tick}}])
+                          :b (b/bids [{:request #{:tick}}])}
+                         {})
+        root-edges (filter #(= (:root lts) (:from %)) (:edges lts))]
+    (is (= 1 (count root-edges))
+        "Two equal-priority bthreads requesting :tick should produce 1 edge, not 2")
+    (is (= :tick (:event (first root-edges))))))
+
+(defrecord PriorityFieldRecordBid [request priority]
+  bid/Bid
+  (request [_] request)
+  (wait-on [_] #{})
+  (block [_] #{})
+  (bthreads [_] nil)
+  (hot [_] nil)
+  (priority [_] priority))
+
+(defrecord NilPriorityRecordBid [request]
+  bid/Bid
+  (request [_] request)
+  (wait-on [_] #{})
+  (block [_] #{})
+  (bthreads [_] nil)
+  (hot [_] nil)
+  (priority [_] nil))
+
+(deftest lts-converges-for-with-priority-custom-record-bids
+  (doseq [[label make-bid]
+          [[:priority-field #(->PriorityFieldRecordBid #{:tick} nil)]
+           [:nil-priority #(->NilPriorityRecordBid #{:tick})]]]
+    (testing (str "record bid variant " label)
+      (let [cyclic (b/with-priority 5
+                     (b/step (fn [state _]
+                               (let [next-state (if (= :a state) :b :a)]
+                                 [next-state (make-bid)]))))
+            lts (graph/->lts {:cyclic cyclic} {:max-nodes 20})]
+        (is (not (:truncated lts))
+            "Value equality on wrapped custom record bids must allow LTS convergence")
+        (is (= 2 (count (:nodes lts))))))))
+
+(deftest lts-converges-for-shift-priority-plain-maps-and-custom-record-bids
+  (testing "stateless constant plain map bthread converges in LTS"
+    (let [wrapped (b/shift-priority -10 {:request #{:tick} :priority 2})
+          lts (graph/->lts {:ticker wrapped} {:max-nodes 20})
+          root-node (get (:nodes lts) (:root lts))]
+      (is (identical? wrapped (b/state wrapped)))
+      (is (not (:truncated lts)))
+      (is (= 1 (count (:nodes lts))))
+      (is (= {-8 #{:ticker}} (:bthreads-by-priority root-node)))))
+
+  (doseq [[label make-bid expected-priority]
+          [[:plain-map-omitted (fn [] {:request #{:tick}}) -5]
+           [:plain-map-explicit (fn [] {:request #{:tick} :priority 10}) 5]
+           [:priority-field-nil #(->PriorityFieldRecordBid #{:tick} nil) -5]
+           [:priority-field-explicit #(->PriorityFieldRecordBid #{:tick} 10) 5]
+           [:nil-priority #(->NilPriorityRecordBid #{:tick}) -5]]]
+    (testing (str "cyclic bthread bid variant " label)
+      (let [cyclic (b/shift-priority -5
+                     (b/step (fn [state _]
+                               (let [next-state (if (= :a state) :b :a)]
+                                 [next-state (make-bid)]))))
+            lts (graph/->lts {:cyclic cyclic} {:max-nodes 20})
+            root-node (get (:nodes lts) (:root lts))]
+        (is (not (:truncated lts))
+            "Value equality on shift-priority bids must allow LTS convergence")
+        (is (= 2 (count (:nodes lts))))
+        (is (= {expected-priority #{:cyclic}}
+               (:bthreads-by-priority root-node))))))
+
+  (testing "shifted multi-tier subsystem preserves deterministic tier order in LTS"
+    (let [lts (graph/->lts {:validation (b/shift-priority -1000000
+                                          (b/bids [{:request #{:validate} :priority 10}]))
+                            :normal (b/shift-priority -1000000
+                                      (b/bids [{:request #{:work}}]))
+                            :fallback (b/shift-priority -1000000
+                                        (b/bids [{:request #{:fallback} :priority -10}]))}
+                           {:max-nodes 20})
+          path (loop [node (:root lts)
+                      events []]
+                 (if-let [edge (first (filter #(= node (:from %)) (:edges lts)))]
+                   (recur (:to edge) (conj events (:event edge)))
+                   events))]
+      (is (not (:truncated lts)))
+      (is (= [:validate :work :fallback] path)))))

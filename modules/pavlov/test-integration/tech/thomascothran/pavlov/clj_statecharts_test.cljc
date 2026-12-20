@@ -230,3 +230,46 @@
          #"markers must be booleans"
          (sc/bthread {:id :invalid-marker :initial :a
                       :states {:a {marker (constantly false)}}})))))
+
+(deftest state-bids-preserve-and-combine-priorities
+  (testing "omits :priority when no active state sets one so b/with-priority applies"
+    (let [chart {:id :unweighted :initial :a
+                 :states {:a {::sc/bid {:request #{:go}}}}}
+          bid (sc/state->bid chart {:_state :a})]
+      (is (not (contains? bid :priority)))
+      (let [wrapped (b/with-priority 15 (sc/bthread chart))]
+        (is (= 15 (:priority (b/notify! wrapped nil)))))))
+
+  (testing "preserves explicit state ::bid priority including 0 over b/with-priority"
+    (let [chart {:id :weighted :initial :a
+                 :states {:a {::sc/bid {:request #{:explicit-zero} :priority 0}
+                              :on {:explicit-zero :b}}
+                          :b {::sc/bid (fn [_] {:request #{:high} :priority 25})}}}
+          wrapped (b/with-priority 15 (sc/bthread chart))]
+      (is (= 0 (:priority (b/notify! wrapped nil))))
+      (is (= 25 (:priority (b/notify! wrapped :explicit-zero))))))
+
+  (testing "combines priorities across active ancestors and parallel regions by max"
+    (let [nested {:id :nested :initial :parent
+                  :states {:parent {::sc/bid {:wait-on #{:x} :priority 5}
+                                    :initial :child
+                                    :states {:child {::sc/bid {:request #{:go} :priority 20}}}}}}
+          parallel {:id :par :type :parallel
+                    :regions {:left {:initial :l
+                                     :states {:l {::sc/bid {:request #{:l} :priority -3}}}}
+                              :right {:initial :r
+                                      :states {:r {::sc/bid {:request #{:r} :priority 7}}}}}}]
+      (is (= 20 (:priority (sc/state->bid nested {:_state [:parent :child]}))))
+      (is (= 7 (:priority (sc/state->bid parallel {:_state {:left :l :right :r}}))))))
+
+  (testing "propagates invalid state ::bid priority so Pavlov emits invalid-bid-priority"
+    (let [chart {:id :bad-prio :initial :a
+                 :states {:a {::sc/bid {:request #{:go} :priority :not-a-number}}}}
+          s (program/init {:chart (sc/bthread chart)})]
+      (is (= :pavlov/invalid-bid-priority (get-in s [:next-event :type])))))
+
+  (testing "invariant-violated bid carries ##Inf priority"
+    (let [chart {:id :inv :initial :bad
+                 :states {:bad {::sc/invariant-violated true}}}
+          bid (sc/state->bid chart {:_state :bad})]
+      (is (= ##Inf (:priority bid))))))

@@ -196,7 +196,5 @@
 
 (defn make-bthreads
   []
-  [[:grid-search
-    (make-grid-search-bthread)]
-   [:grid-sort
-    (make-grid-sort-bthread)]])
+  {:grid-search (make-grid-search-bthread)
+   :grid-sort (make-grid-sort-bthread)})

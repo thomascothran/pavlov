@@ -7,7 +7,8 @@
             [tech.thomascothran.pavlov.explorer.page :as page]
             [tech.thomascothran.pavlov.explorer.position :as position]
             [tech.thomascothran.pavlov.explorer.program :as program]
-            [tech.thomascothran.pavlov.graph :as graph]))
+            [tech.thomascothran.pavlov.graph :as graph]
+            [tech.thomascothran.pavlov.model.check :as check]))
 
 (defn- entry [id] (first (filter #(= id (:id %)) demo/catalogue)))
 
@@ -54,10 +55,7 @@
 
 (deftest explorer-and-model-checker-see-the-same-transitions
   (let [config (demo/make-order-fulfilment-config)
-        lts (graph/->lts (reduce into {} [(:safety-bthreads config)
-                                          (:environment-bthreads config)
-                                          (:bthreads config)])
-                         {})]
+        lts (graph/->lts (check/assemble-bthreads config) {})]
     (is (= (set (map #(select-keys % [:from :to :event]) (:edges lts)))
            (set (map #(select-keys % [:from :to :event])
                      (mapcat val (:out @orders))))))))
@@ -193,3 +191,53 @@
     (is (= 500 status))
     (is (str/includes? body "This program could not be loaded"))
     (is (str/includes? body "no such rule"))))
+
+(deftest program-assembly-validation-and-safety-priority
+  (testing "duplicate bthread names across categories fail fast"
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Duplicate bthread names"
+         (program/build
+          {:id :dup
+           :make-config (fn []
+                          {:bthreads {:shared (b/bids [{:request #{:a}}])}
+                           :environment-bthreads {:shared (b/bids [{:request #{:b}}])}})}))))
+  (testing "safety bthreads preempt high-priority domain bthreads at ##Inf"
+    (let [built (program/build
+                 {:id :safety-preempts
+                  :make-config
+                  (fn []
+                    {:bthreads {:urgent (b/bids [{:request #{:work} :priority 100}])}
+                     :safety-bthreads
+                     {:no-work (b/bids [{:request #{{:type :bad
+                                                     :invariant-violated true}}}])}})})
+          root-choices (get-in built [:out (:root built)])]
+      (is (= [:bad] (mapv :type root-choices)))
+      (is (= 100 (get-in built [:nodes (:root built) :urgent :priority])))
+      (is (= ##Inf (get-in built [:nodes (:root built) :no-work :priority]))))))
+
+(deftest bthread-drawer-shows-non-default-priorities
+  (let [catalogue
+        [{:id :prioritized
+          :name "Prioritized"
+          :description "Priority test"
+          :make-config
+          (fn []
+            {:bthreads {:urgent (b/bids [{:request #{:urgent-ev} :priority 10}])
+                        :normal (b/bids [{:request #{:normal-ev}}])}
+             :environment-bthreads
+             {:external (b/with-priority -1000000
+                          (b/bids [{:request #{:ext-ev}}]))}
+             :safety-bthreads
+             {:guard (b/bids [{:wait-on #{:never}}])}})}]
+        handler (make-handler catalogue)
+        {:keys [status body]} (GET handler "/p/prioritized" "bthreads=1")]
+    (is (= 200 status))
+    (testing "non-default rule and environment priorities appear as pills and chips"
+      (is (re-find #":urgent</div><div class=\"bt-sum\"><span class=\"pill priority\">priority 10</span>" body))
+      (is (re-find #":external</div><div class=\"bt-sum\"><span class=\"pill priority\">priority -1000000</span>" body))
+      (is (str/includes? body "<span class=\"chip priority\">10</span>"))
+      (is (str/includes? body "<span class=\"chip priority\">-1000000</span>")))
+    (testing "default 0 on rule and default ##Inf on safety are omitted"
+      (is (str/includes? body ":normal</div><div class=\"bt-sum\">requesting 1</div>"))
+      (is (str/includes? body ":guard</div><div class=\"bt-sum\">waiting for 1</div>")))))

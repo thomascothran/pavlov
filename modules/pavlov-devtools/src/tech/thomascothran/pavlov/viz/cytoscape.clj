@@ -24,7 +24,7 @@
    :waits {}
    :blocks {}
    :bthread->bid {}
-   :bthreads-by-priority #{}})
+   :bthreads-by-priority {}})
 
 (defn- sanitize-state
   [state]

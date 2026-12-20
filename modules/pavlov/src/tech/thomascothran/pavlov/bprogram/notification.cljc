@@ -2,7 +2,11 @@
   "Functions for notifying bthreads of events and collecting their bids."
   (:require [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.event :as event]))
+
+(def invalid-bid-priority-event-type
+  :pavlov/invalid-bid-priority)
 
 (defn index-key-fn
   "Return the function from a bid entry to its key in the `index` event index,
@@ -52,19 +56,17 @@
   - event: The event to check (must have a type via event/type)
 
   Returns:
-  A vector of bthread names that are interested in this event.
+  A set of bthread names that are interested in this event.
   Returns nil if event is nil."
   [state event]
   (when event
     (let [event-type (event/type event)
-          requesting-bthreads (requesting-bthreads state event)
-          requesting? (if (set? requesting-bthreads)
-                        requesting-bthreads
-                        (set requesting-bthreads))]
-      (-> []
-          (into (remove #(contains? requesting? %))
-                (get-in state [:waits event-type]))
-          (into requesting-bthreads)))))
+          waiting (get-in state [:waits event-type])
+          requesting (requesting-bthreads state event)]
+      (cond
+        (empty? waiting) (if (set? requesting) requesting (set requesting))
+        (empty? requesting) (if (set? waiting) waiting (set waiting))
+        :else (into (if (set? waiting) waiting (set waiting)) requesting)))))
 
 (defn index-bid-events
   "Indexes events from a bid by adding the bthread to the appropriate key sets.
@@ -129,37 +131,70 @@
   (or (nil? bid)
       (spawn-only-bid? bid)))
 
+(defn- validate-bid-priority
+  "Validate a bid's `:priority` at notification time.
+
+  If the bid specifies a non-nil priority that is not a valid non-NaN number,
+  discard the malformed bid and replace it with a terminal, invariant-violating
+  error bid at `##Inf` priority (or `nil` if already stepping on the error
+  event itself)."
+  [bthread-name event bid]
+  (if (nil? bid)
+    nil
+    (let [p (bid/priority bid)]
+      (if (or (nil? p) (priority/valid-priority? p))
+        bid
+        (when-not (= invalid-bid-priority-event-type (event/type event))
+          {:request #{{:type invalid-bid-priority-event-type
+                       :bthread bthread-name
+                       :event event
+                       :bid bid
+                       :priority p
+                       :invariant-violated true
+                       :terminal true}}
+           :priority ##Inf})))))
+
+(defn- retired-invalid-priority-bthread?
+  [event bthread-name current-bid]
+  (or (and (= invalid-bid-priority-event-type (event/type event))
+           (= bthread-name (get event :bthread)))
+      (boolean
+       (some #(= invalid-bid-priority-event-type (event/type %))
+             (bid/request current-bid)))))
+
 (defn- notify-and-collect!
   "Notify `bthread-names` of `event` and collect their bids into a delta.
 
   When `skip-unchanged?` is true, a bthread whose new bid equals its current
-  bid in `state` and spawns nothing is listed under `:unchanged-bthreads`. Its bid
-  is still collected, but its events are not indexed, because its existing
-  index entries remain valid."
+  bid in `state` and spawns nothing is listed under `:unchanged-bthreads` and
+  omitted from `:bthread->bid` and the event indexes, because its existing
+  bid and index entries remain valid."
   [state event bthread-names skip-unchanged?]
   (let [current-bids (get state :bthread->bid)]
     (reduce (fn [acc bthread-name]
               (let [bthread (get-in state [:name->bthread bthread-name])
                     _ (when-not bthread (println "No bthread found for" bthread-name))
-                    bid (b/notify! bthread event)
+                    current-bid (get current-bids bthread-name)
+                    bid (if (retired-invalid-priority-bthread? event bthread-name current-bid)
+                          nil
+                          (validate-bid-priority bthread-name
+                                                 event
+                                                 (b/notify! bthread event)))
                     bthreads (bid/bthreads bid)
                     retired? (retired-bid? bid)
                     unchanged? (and skip-unchanged?
                                     (not retired?)
                                     (empty? bthreads)
-                                    (= bid (get current-bids bthread-name)))]
+                                    (= bid current-bid))]
                 (cond-> acc
                   (seq bthreads)
-                  (-> (update :bthreads merge bthreads)
-                      (assoc-in [:parent->child-bthreads bthread-name]
-                                (into #{} (keys bthreads))))
+                  (update :bthreads merge bthreads)
 
                   retired?
                   (update :retired-bthreads (fnil conj #{}) bthread-name)
 
                   unchanged?
-                  (-> (assoc-in [:bthread->bid bthread-name] bid)
-                      (update :unchanged-bthreads (fnil conj #{}) bthread-name))
+                  (update :unchanged-bthreads (fnil conj #{}) bthread-name)
 
                   (not (or retired? unchanged?))
                   (-> (assoc-in [:bthread->bid bthread-name] bid)
@@ -171,11 +206,15 @@
 
 (defn notify-step!
   "Like `(notify-bthreads! state event)`, but bthreads whose bid is unchanged
-  are reported under `:unchanged-bthreads` instead of being indexed.
+  are reported under `:unchanged-bthreads` and omitted from `:bthread->bid`
+  and the event indexes.
 
-  Used by `bprogram.state/step`, which keeps their existing index entries."
-  [state event]
-  (notify-and-collect! state event (bthreads-to-notify state event) true))
+  Used by `bprogram.state/step`, which keeps their existing bid and index
+  entries."
+  ([state event]
+   (notify-step! state event (bthreads-to-notify state event)))
+  ([state event bthread-names]
+   (notify-and-collect! state event bthread-names true)))
 
 (defn notify-bthreads!
   "Notifies relevant bthreads of an event and collects their updated bids.
@@ -199,7 +238,6 @@
   - :waits - index of waited event types to bthread names
   - :blocks - index of blocked event types to bthread names
   - :bthreads - newly spawned child bthreads
-  - :parent->child-bthreads - spawn ordering links for priority bookkeeping
   - :retired-bthreads - bthread names that terminated during notification
 
   The caller is responsible for merging these updates into the main state."

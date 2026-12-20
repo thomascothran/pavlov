@@ -28,9 +28,9 @@
 
   | Key | Type | Default | Description |
   |-----|------|---------|-------------|
-  | `:bthreads` | map/vec | required | The bthreads under test |
-  | `:safety-bthreads` | map/vec | nil | Bthreads that emit `:invariant-violated` events |
-  | `:environment-bthreads` | map/vec | nil | Bthreads simulating external inputs |
+  | `:bthreads` | map | required | Map of `{name bthread}` under test |
+  | `:safety-bthreads` | map | nil | Map of safety bthreads (default priority `##Inf`) |
+  | `:environment-bthreads` | map | nil | Map of environment bthreads (default priority `0`) |
   | `:check-deadlock?` | bool | true | Whether to detect deadlocks |
   | `:check-livelock?` | bool | true | Whether to detect livelocks (infinite loops) |
   | `:possible` | set | nil | Events that must be reachable on at least one path |
@@ -117,7 +117,7 @@
 
   The checker also reports a spawned bthread instance that was spawned before,
   on any explored path, as a
-  `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` safety
+  `:pavlov/reused-bthread-instance` safety
   violation. Build spawned bthreads in function steps; see
   `tech.thomascothran.pavlov.search.spawn`.
 
@@ -157,10 +157,25 @@
   ;; => nil (satisfied - path-a has payment)
   ```
 
-  ## Environment Bthreads
+  ## Environment Bthreads & Priority
 
-  Use `:environment-bthreads` to simulate external inputs or
+  Use `:environment-bthreads` to simulate collaborators, external inputs, or
   nondeterministic choices. The model checker explores all possibilities.
+
+  `:environment-bthreads` default to priority `0` so they interleave freely
+  with `:bthreads` (matching in-bthread synchronous IO adapters and sibling
+  domain modules). When an environment bthread models events entering via
+  `tech.thomascothran.pavlov.bprogram/submit-event!` or `pavlov.io`
+  subscribers, wrap it with `(b/with-priority bp/external-priority bt)`
+  (or `(update-vals stubs #(b/with-priority bp/external-priority %))`) so
+  domain cascades complete their super-step before those external events are
+  selected.
+
+  `:safety-bthreads` are automatically given default priority `##Inf` so a
+  triggered `:invariant-violated` request cannot be starved by higher-priority
+  domain bthreads. While a safety bthread only waits or blocks, `##Inf` has no
+  effect on selection. Bthread names must be disjoint across `:bthreads`,
+  `:environment-bthreads`, and `:safety-bthreads`.
 
   ```clojure
   (check/check
@@ -231,26 +246,60 @@
   with possibility checks to guarantee the scenario reached completion.
   "
   (:require [clojure.set :as set]
+            [tech.thomascothran.pavlov.bthread :as b]
+            [tech.thomascothran.pavlov.bthread-map :as bthread-map]
             [tech.thomascothran.pavlov.event :as e]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.graph.algo :as algo]
             [tech.thomascothran.pavlov.model.check.livelock :as livelock]
             [tech.thomascothran.pavlov.model.check.liveness :as liveness]))
 
-;; Internal implementation details below
+(defn- validate-disjoint-bthreads!
+  [categories]
+  (let [by-name
+        (reduce (fn [acc [k bthreads]]
+                  (reduce (fn [acc' bthread-name]
+                            (update acc' bthread-name (fnil conj []) k))
+                          acc
+                          (keys bthreads)))
+                {}
+                categories)
+        conflicts (into {} (filter (fn [[_ ks]] (> (count ks) 1))) by-name)]
+    (when (seq conflicts)
+      (throw (ex-info
+              (str "Duplicate bthread names across model check categories: "
+                   (pr-str (vec (keys conflicts))))
+              {:conflicts conflicts})))))
 
-(defn- assemble-all-bthreads
-  "Assembles all bthreads with proper priority ordering."
-  [config]
-  (let [;; Create bthreads from each category
-        safety-bthreads (get config :safety-bthreads)
-        main-bthreads (get config :bthreads)
-        env-bthreads (get config :environment-bthreads)
-        equal-priority? (not (sequential? main-bthreads))]
-    (reduce into (if equal-priority? {} [])
-            [safety-bthreads
-             env-bthreads
-             main-bthreads])))
+(defn assemble-bthreads
+  "Validate and merge `:bthreads`, `:environment-bthreads`, and `:safety-bthreads`
+  from a model-check config into a single `{bthread-name bthread}` map.
+
+  - Each supplied category should be a map (or nil); legacy sequences of
+    `[bthread-name bthread]` pairs are coerced with `(into {} ...)` at equal
+    default priority `0`.
+  - Bthread names must be disjoint across categories.
+  - `:safety-bthreads` are wrapped with `(b/with-priority ##Inf bt)` so that
+    once a safety bthread triggers and requests an `:invariant-violated` event,
+    higher-priority domain bthreads cannot starve the violation.
+  - `:bthreads` and `:environment-bthreads` keep their own bid priorities
+    (default `0`). Wrap queued external/IO stubs with
+    `(b/with-priority bp/external-priority bt)` (or `update-vals` on a map)."
+  [{:keys [bthreads environment-bthreads safety-bthreads]}]
+  (let [bthreads (bthread-map/coerce :bthreads bthreads {:allow-nil? true})
+        environment-bthreads (bthread-map/coerce :environment-bthreads environment-bthreads {:allow-nil? true})
+        safety-bthreads (bthread-map/coerce :safety-bthreads safety-bthreads {:allow-nil? true})]
+    (validate-disjoint-bthreads! [[:bthreads bthreads]
+                                  [:environment-bthreads environment-bthreads]
+                                  [:safety-bthreads safety-bthreads]])
+    (let [wrapped-safety (when safety-bthreads
+                           (reduce-kv (fn [acc k bt]
+                                        (assoc acc k (b/with-priority ##Inf bt)))
+                                      {}
+                                      safety-bthreads))]
+      (merge (or bthreads {})
+             environment-bthreads
+             wrapped-safety))))
 
 (defn- path-tree
   "A delayed shortest-path tree of `lts`, built at most once per check and only
@@ -320,7 +369,6 @@
       (set/difference possible events))))
 
 (comment
-  (require '[tech.thomascothran.pavlov.bthread :as b])
   (-> (graph/->lts
        {:a->c (b/scenario [{:request #{:a}}
                        {:request #{:b}}
@@ -338,9 +386,10 @@
 
   Parameters:
   - config: map with keys:
-    :bthreads - the bthreads under test
-    :safety-bthreads - bthreads that detect violations
-    :environment-bthreads - bthreads that generate events
+    :bthreads - map of {bthread-name bthread} under test
+    :safety-bthreads - optional map of safety bthreads (wrapped at priority ##Inf)
+    :environment-bthreads - optional map of environment bthreads (default priority 0;
+      wrap with b/with-priority + bp/external-priority for queued inputs)
     :check-livelock? - if true, detect livelocks (default: true)
     :check-deadlock? - if true, detect deadlocks (default: true)
     :possible (optional) - a set of events that must be possible
@@ -356,7 +405,7 @@
      :deadlocks [{:path [...] :state {...}}]
      :truncated true}  ;; optional flag when max-nodes exceeded"
   [config]
-  (let [all-bthreads (assemble-all-bthreads config)
+  (let [all-bthreads (assemble-bthreads config)
         ;; Build LTS graph
         lts-opts (cond-> {}
                    (:max-nodes config) (assoc :max-nodes (:max-nodes config)))

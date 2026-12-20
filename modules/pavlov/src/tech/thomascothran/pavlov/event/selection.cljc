@@ -1,40 +1,18 @@
 (ns tech.thomascothran.pavlov.event.selection
-  "Contains strategies for select the next bid from a set of bthreads.
+  "Event and bid selection over bid-priority tiers.
 
-  Divides into three types of functions:
+  `bthreads-by-priority` is a descending secondary index
+  `{priority #{bthread-names}}` pointing into `bthread->bid`, where each key
+  is a numeric bid priority and its set names the bthreads whose current bid
+  carries that priority.
 
-  `unblocked-bthreads?`
-  ---------------------
-  Returns a function to be applied to a a bthread to see if it is unblocked.
-
-  This is a concrete function.
-
-  Usage:
-
-  ```clojure
-  (defn unblocked-bthreads-by-priority
-    [bthreads-by-priority bthread->bid blocked-event-types]
-    (let [unblocked? (unblocked-bthread? bthread->bid blocked-event-types)]
-      (filter unblocked? bthreads-by-priority)))
-  ```
-
-  bid selection strategies
-  ------------------------
-  There are different ways we can select winning bids. The simplest and
-  easiest to think about is by priority, where every bthread has a unique
-  priority order.
-
-  If the bthreads are in an ordered collection, they are in priority order. If unordered they are all of equal priority
-
-  request selection strategies
-  -----------------------------
-  The winning bid may request multiple events and some of these events
-  may be blocked. Thus there is a decision to be made about which of a
-  bid's unblocked requests should be selected.
-
-  If the requests ordered sequence, they are priortized from highest
-  to lowest priority. The highest priority event is selected. "
+  Selection checks tiers from highest priority to lowest so higher-priority
+  unblocked requests preempt lower ones, while bids sharing the winning
+  priority compete equally (runtime picks one event; model checking branches on
+  all of them). If every bid at a higher priority is blocked or wait-only,
+  selection falls through to the next lower tier."
   (:require [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.event :as event]))
 
 (defn- blocked
@@ -45,97 +23,156 @@
               (map event/type))
         bthread->bids))
 
-(defn- requested-event-unblocked?
-  [blocked-event-types requested-event]
-  (not (contains? blocked-event-types (event/type requested-event))))
+(defn- first-unblocked-request
+  [blocked-event-types has-blocks? req]
+  (when-let [rs (seq req)]
+    (if-not has-blocks?
+      (first rs)
+      (loop [rs rs]
+        (when rs
+          (let [e (first rs)]
+            (if (contains? blocked-event-types (event/type e))
+              (recur (next rs))
+              e)))))))
 
-(defn- unblocked?
-  [blocked-event-types bid]
-  (boolean
-   (some #(requested-event-unblocked? blocked-event-types %)
-         (bid/request bid))))
-
-(defn- first-unblocked-event
-  "Return a one-element marker containing the first unblocked event.
-
-  The marker distinguishes a requested nil/false event from no matching event
-  and lets prioritized-event stop without materializing candidate collections."
-  [blocked-event-types request]
-  (reduce (fn [_ requested-event]
-            (when (requested-event-unblocked? blocked-event-types
-                                              requested-event)
-              (reduced [requested-event])))
-          nil
-          request))
-
-;; API functions
-
-(defn unblocked-bthread?
-  "Returns a function that checks if a bthread is unblocked"
-  [bthread->bid blocked-event-types]
-  (comp
-   #(unblocked? blocked-event-types %)
-   #(get bthread->bid %)))
-
-;; =============================|
-;; bthread selection strategies |
-;; =============================|
+(defn- ordered-tiers
+  [bthreads-by-priority]
+  (cond
+    (nil? bthreads-by-priority) nil
+    (priority/descending-tiers? bthreads-by-priority) bthreads-by-priority
+    (map? bthreads-by-priority) (priority/->tiers bthreads-by-priority)
+    :else
+    (throw (ex-info
+            (str "Expected bthreads-by-priority to be a map of "
+                 "{priority #{bthread-names}}")
+            {:bthreads-by-priority bthreads-by-priority}))))
 
 (defn prioritized-bids
-  "Returns the all bids which can be selected."
+  "Return all unblocked requesting bids from the highest priority tier that has
+  at least one unblocked request.
 
+  Higher tiers whose bids are all blocked or wait-only are skipped so they do
+  not starve lower-priority requests."
   ([bthreads-by-priority bthread->bid]
    (prioritized-bids bthreads-by-priority
                      bthread->bid
                      (blocked bthread->bid)))
-
   ([bthreads-by-priority bthread->bid blocked-event-types]
-   (let [unblocked-bid
-         (fn [bthread-name]
-           (let [bid (get bthread->bid bthread-name)]
-             (when (unblocked? blocked-event-types bid)
-               bid)))]
-     (if (set? bthreads-by-priority)
-       (into [] (keep unblocked-bid) bthreads-by-priority)
-       (if-some [bid (some unblocked-bid bthreads-by-priority)]
-         [bid]
-         [])))))
-
-(defn- prioritized-events-from-request
-  [blocked-event-types request]
-  (let [unblocked-events (remove #(contains? blocked-event-types
-                                              (event/type %))
-                                 request)]
-    (if (set? request)
-      unblocked-events
-      (take 1 unblocked-events))))
+   (if-let [tiers (seq (ordered-tiers bthreads-by-priority))]
+     (let [has-blocks? (boolean (seq blocked-event-types))]
+       (loop [ts tiers]
+         (if ts
+           (let [winning
+                 (loop [names (seq (val (first ts)))
+                        acc []]
+                   (if names
+                     (let [b (get bthread->bid (first names))]
+                       (if (and b
+                                (some? (first-unblocked-request
+                                        blocked-event-types
+                                        has-blocks?
+                                        (bid/request b))))
+                         (recur (next names) (conj acc b))
+                         (recur (next names) acc)))
+                     acc))]
+             (if (seq winning)
+               winning
+               (recur (next ts))))
+           [])))
+     [])))
 
 ;; ===========================|
 ;; event selection strategies |
 ;; ===========================|
 
+(defn- tier-prioritized-events
+  [bthread-names bthread->bid blocked-event-types has-blocks?]
+  (loop [names (seq bthread-names)
+         rs nil
+         result []
+         seen #?(:squint nil :default #{})]
+    (cond
+      rs
+      (let [e (first rs)]
+        (if (and has-blocks?
+                 (contains? blocked-event-types (event/type e)))
+          (recur names (next rs) result seen)
+          #?(:squint
+             (if (some #(= % e) result)
+               (recur names (next rs) result seen)
+               (recur names (next rs) (conj result e) seen))
+             :default
+             (if (contains? seen e)
+               (recur names (next rs) result seen)
+               (recur names (next rs) (conj result e) (conj seen e))))))
+
+      names
+      (let [b (get bthread->bid (first names))
+            req (when b (bid/request b))]
+        (if-let [req-seq (seq req)]
+          (if (set? req)
+            (recur (next names) req-seq result seen)
+            (let [e (first-unblocked-request blocked-event-types has-blocks? req)]
+              (if (some? e)
+                #?(:squint
+                   (if (some #(= % e) result)
+                     (recur (next names) nil result seen)
+                     (recur (next names) nil (conj result e) seen))
+                   :default
+                   (if (contains? seen e)
+                     (recur (next names) nil result seen)
+                     (recur (next names) nil (conj result e) (conj seen e))))
+                (recur (next names) nil result seen))))
+          (recur (next names) nil result seen)))
+
+      :else
+      result)))
+
 (defn prioritized-events
+  "Return all unblocked events eligible to be selected from the highest active
+  priority tier (used for branching in model checking and LTS exploration)."
   ([bthreads-by-priority bthread->bid]
    (prioritized-events bthreads-by-priority
                        bthread->bid
                        (blocked bthread->bid)))
   ([bthreads-by-priority bthread->bid blocked-event-types]
-   (into []
-         (comp (map bid/request)
-               (mapcat #(prioritized-events-from-request blocked-event-types %)))
-         (prioritized-bids bthreads-by-priority
-                           bthread->bid
-                           blocked-event-types))))
+   (if-let [tiers (seq (ordered-tiers bthreads-by-priority))]
+     (let [has-blocks? (boolean (seq blocked-event-types))]
+       (loop [ts tiers]
+         (if ts
+           (let [events (tier-prioritized-events (val (first ts))
+                                                 bthread->bid
+                                                 blocked-event-types
+                                                 has-blocks?)]
+             (if (seq events)
+               events
+               (recur (next ts))))
+           [])))
+     [])))
 
 (defn prioritized-event
+  "Select one unblocked event from the highest priority tier that has an
+  unblocked request, or `nil` when no requested event can proceed."
   ([bthreads-by-priority bthread->bid]
    (prioritized-event bthreads-by-priority
                       bthread->bid
                       (blocked bthread->bid)))
   ([bthreads-by-priority bthread->bid blocked-event-types]
-   (some-> (some (fn [bthread-name]
-                   (some->> (get bthread->bid bthread-name)
-                            bid/request
-                            (first-unblocked-event blocked-event-types)))
-                 bthreads-by-priority)
-           first)))
+   (when-let [tiers (seq (ordered-tiers bthreads-by-priority))]
+     (let [has-blocks? (boolean (seq blocked-event-types))]
+       (loop [ts tiers]
+         (when ts
+           (let [tier-event
+                 (loop [names (seq (val (first ts)))]
+                   (when names
+                     (let [b (get bthread->bid (first names))
+                           e (when b
+                               (first-unblocked-request blocked-event-types
+                                                        has-blocks?
+                                                        (bid/request b)))]
+                       (if (some? e)
+                         e
+                         (recur (next names))))))]
+             (if (some? tier-event)
+               tier-event
+               (recur (next ts))))))))))

@@ -109,6 +109,7 @@ code, pre, .mono { font-family: var(--mono); }
 .pill.environment { color: var(--green); border-color: rgba(142, 255, 113, 0.35); background: rgba(142, 255, 113, 0.08); }
 .pill.safety { color: var(--pink); border-color: rgba(255, 107, 152, 0.35); background: rgba(255, 107, 152, 0.08); }
 .pill.changed { color: var(--amber); border-color: rgba(255, 209, 102, 0.4); background: rgba(255, 209, 102, 0.08); }
+.pill.priority { color: var(--text); border-color: rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.06); }
 .pill.done { color: var(--dim); border-color: var(--line); }
 
 .choice {
@@ -163,6 +164,7 @@ code, pre, .mono { font-family: var(--mono); }
 .chip.req { border-color: rgba(143, 245, 255, 0.4); color: var(--cyan); }
 .chip.wait { border-color: rgba(142, 255, 113, 0.4); color: var(--green); }
 .chip.block { border-color: rgba(255, 113, 108, 0.5); color: var(--red); }
+.chip.priority { border-color: rgba(255, 255, 255, 0.25); color: var(--text); }
 .chip.state { color: var(--amber); }
 
 /* ---- code modal ---- */

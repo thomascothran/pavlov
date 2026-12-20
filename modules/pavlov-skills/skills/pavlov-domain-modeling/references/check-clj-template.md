@@ -31,3 +31,5 @@ Use a single model-check entry point per feature. Merge the relevant bthread gro
 ```
 
 If your initiating events already come from environment bthreads, you may not need `make-init-bthread`. Keep only one clear source of top-level branching.
+
+Bthread names must be disjoint across `:bthreads`, `:safety-bthreads`, and `:environment-bthreads`. `:environment-bthreads` run at default priority `0` (matching in-bthread/sibling collaborators); for stubs that model queued external inputs (`bp/submit-event!` or `pavlov.io`), wrap them with `(update-vals stubs #(b/with-priority bp/external-priority %))`.

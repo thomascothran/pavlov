@@ -1000,3 +1000,9 @@
           (is (= (get-in (:state succ1) [:saved-bthread-states :stateful-worker])
                  (get-in (:state succ2) [:saved-bthread-states :stateful-worker]))
               "Saved states for stateful-worker should be identical - bug causes second call to have incremented state"))))))
+
+(deftest make-navigator-rejects-malformed-bthreads
+  (is (thrown-with-msg?
+       #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+       #"search/make-navigator must be a map"
+       (search/make-navigator [:not-a-pair]))))

@@ -13,7 +13,7 @@
   any path. A transition that spawns an instance from the registry, or one
   instance under two names, marks the state it leads to. A marked state's only
   successor is a terminal
-  `:tech.thomascothran.pavlov.bthread/reused-bthread-instance` event with
+  `:pavlov/reused-bthread-instance` event with
   `:invariant-violated true`, which the model checker reports as a safety
   violation.
 
@@ -25,7 +25,7 @@
             [tech.thomascothran.pavlov.bthread :as b]))
 
 (def reused-bthread-instance
-  :tech.thomascothran.pavlov.bthread/reused-bthread-instance)
+  :pavlov/reused-bthread-instance)
 
 ;; ---------------------------------------------------------------------------
 ;; Identity collections

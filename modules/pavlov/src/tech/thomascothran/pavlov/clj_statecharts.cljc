@@ -16,6 +16,7 @@
   clj-statecharts uses :regions for parallel children, not :states."
   (:require [statecharts.core :as fsm]
             [tech.thomascothran.pavlov.bid.proto :as bid]
+            [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.event :as event]))
 
@@ -85,12 +86,21 @@
             (assoc children id child))
           {} (mapcat bid/bthreads bids)))
 
+(defn- combine-priorities [bids]
+  (let [priorities (keep bid/priority bids)]
+    (when (seq priorities)
+      (if-some [invalid (first (remove priority/valid-priority? priorities))]
+        invalid
+        (reduce (fn [a b] (if (> b a) b a)) priorities)))))
+
 (defn state->bid
   "Derive a Pavlov bid from an original chart definition and runtime state.
 
   Includes bids from the root, active ancestors, and active parallel regions.
-  Unions waits and blocks, observes active :on event types, and marks the bid
-  hot when any contribution or active state's ::hot marker is true.
+  Unions waits and blocks, observes active :on event types, combines explicit
+  bid priorities by taking the highest active priority (omitting :priority when
+  none is specified), and marks the bid hot when any contribution or active
+  state's ::hot marker is true.
   A missing/nil state bid contributes nothing.
   Multiple nonempty request contributions must be sets; a single contribution
   retains its ordering. Duplicate child bthread names are errors.
@@ -98,7 +108,8 @@
   Entering a state marked ::invariant-violated records its path under
   ::violated-states in the runtime state, including transient states. A recorded
   violation (or active forbidden state) replaces the chart's ordinary bid with
-  a terminal ::invariant-violated event recognized by Pavlov's safety checker.
+  a terminal ::invariant-violated event at ##Inf priority recognized by
+  Pavlov's safety checker.
 
   This is also useful for inspecting the bid after restoring a chart snapshot."
   [chart state]
@@ -108,16 +119,19 @@
       {:request #{{:type ::invariant-violated
                    :invariant-violated true
                    :terminal true
-                   :state state}}}
+                   :state state}}
+       :priority ##Inf}
       (let [bids (mapv (fn [node]
                          (let [value (::bid node)]
                            (if (fn? value) (value state) value)))
                        nodes)
             waits (into #{} (mapcat (comp keys :on)) nodes)
-            children (combine-children bids)]
+            children (combine-children bids)
+            bid-priority (combine-priorities bids)]
         (cond-> {:request (combine-requests bids)
                  :wait-on (into waits (mapcat bid/wait-on) bids)
                  :block (into #{} (mapcat bid/block) bids)}
+          (some? bid-priority) (assoc :priority bid-priority)
           (or (some ::hot nodes) (some bid/hot bids)) (assoc :hot true)
           (seq children) (assoc :bthreads children))))))
 

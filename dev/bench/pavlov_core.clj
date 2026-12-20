@@ -1,5 +1,5 @@
 (ns bench.pavlov-core
-  "Reproducible JVM benchmarks for Pavlov's bthreads and ephemeral scheduler.
+  "Reproducible JVM benchmarks for Pavlov's bthreads and bprogram scheduler.
 
   Public workload functions are intentionally retained for REPL exploration.
   Run `validate!` before benchmarking, then `benchmark!` or `profile!`."
@@ -8,7 +8,7 @@
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [criterium.bench :as criterium]
-            [tech.thomascothran.pavlov.bprogram.ephemeral :as ephemeral]
+            [tech.thomascothran.pavlov.bprogram :as bprogram]
             [tech.thomascothran.pavlov.bprogram.state :as state]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.event :as event])
@@ -75,7 +75,7 @@
 
 (defn single-bthread-state
   []
-  (state/init [[:driver tick-bid]]))
+  (state/init {:driver tick-bid}))
 
 (defn ephemeral-driver
   [^long n]
@@ -89,7 +89,7 @@
 (defn ephemeral-program
   "Run n :tick events through execute!, including its async shell and shutdown."
   [^long n]
-  @(ephemeral/execute! [[:driver (ephemeral-driver n)]]))
+  @(bprogram/execute! {:driver (ephemeral-driver n)}))
 
 (defn synchronous-ephemeral-prototype
   "Caller-thread prototype for internally driven ephemeral programs.
@@ -101,8 +101,9 @@
   [^long n]
   (let [deadlock-event {:type ::prototype-deadlock :terminal true}
         initial-state
-        (state/init [[:driver (ephemeral-driver n)]
-                     [::deadlock {:request [deadlock-event]}]])]
+        (state/init {:driver (ephemeral-driver n)
+                     ::deadlock {:request [deadlock-event]
+                                 :priority ##-Inf}})]
     (loop [current-state initial-state]
       (if-let [next-event (:next-event current-state)]
         (let [next-state (state/step current-state next-event)]
@@ -139,8 +140,8 @@
              (if (< i n)
                [(unchecked-inc i) tick-bid]
                [i {:request [(done-event i)]}]))))
-        result @(ephemeral/execute! [[:driver driver]]
-                                    {:subscribers {:allocation subscriber}})]
+        result @(bprogram/execute! {:driver driver}
+                                   {:subscribers {:allocation subscriber}})]
     {:result result
      :callbacks @callback-count
      :measured-transitions n
@@ -151,7 +152,7 @@
   "One requester and n-1 bthreads parked on unrelated event types."
   [n]
   (state/init
-   (into [[:driver tick-bid]]
+   (into {:driver tick-bid}
          (map (fn [i]
                 [[:parked i] {:wait-on #{[:unrelated i]}}]))
          (range 1 n))))
@@ -160,29 +161,31 @@
   "n bthreads that all request, and are therefore all notified by, :tick."
   [n]
   (state/init
-   (mapv (fn [i] [[:interested i] tick-bid]) (range n))))
+   (into {}
+         (map (fn [i] [[:interested i] tick-bid]))
+         (range n))))
 
 (defn request-width-state
   "One bid with n ordered requests; :tick remains highest priority."
   [n]
   (state/init
-   [[:driver {:request (into [:tick]
-                             (map (fn [i] [:request i]))
-                             (range 1 n))}]]))
+   {:driver {:request (into [:tick]
+                            (map (fn [i] [:request i]))
+                            (range 1 n))}}))
 
 (defn wait-width-state
   "One repeatedly triggered bid with n unrelated waits in addition to :tick."
   [n]
   (state/init
-   [[:driver {:request [:tick]
-              :wait-on (into #{} (map (fn [i] [:wait i])) (range n))}]]))
+   {:driver {:request [:tick]
+             :wait-on (into #{} (map (fn [i] [:wait i])) (range n))}}))
 
 (defn block-width-state
   "One :tick requester plus one parked bid blocking n unrelated event types."
   [n]
   (state/init
-   [[:driver tick-bid]
-    [:blocker {:block (into #{} (map (fn [i] [:blocked i])) (range n))}]]))
+   {:driver tick-bid
+    :blocker {:block (into #{} (map (fn [i] [:blocked i])) (range n))}}))
 
 (defn construct-bid-script
   "Construct b/bids, which eagerly realizes its input sequence into a vector."
@@ -236,9 +239,9 @@
                   {:wait-on #{:expensive}}])
              [(long (or previous 0)) {:wait-on #{:expensive}}])))]
     (state/init
-     [[:requester {:request [:expensive :tick]}]
-      [:blocker {:block #{:expensive}}]
-      [:expensive-worker worker]])))
+     {:requester {:request [:expensive :tick]}
+      :blocker {:block #{:expensive}}
+      :expensive-worker worker})))
 
 (defn pavlov-blocked
   [initial-state events]

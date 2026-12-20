@@ -51,4 +51,10 @@
 
   (let [root (pnav/root (make-test-linear-bthreads))
         followed (pnav/follow root [:a :d])]
-    (is (nil? (:pavlov/event followed)))))
+    (is (nil? (:pavlov/event followed))))
+
+  (testing "auto-advances past a deterministic event co-requested by equal-priority bthreads"
+    (let [root (pnav/root {:a (b/bids [{:request #{:tick}} {:request #{:done}}])
+                           :b (b/bids [{:request #{:tick}}])})
+          followed (pnav/follow root [:done])]
+      (is (= :done (e/type (:pavlov/event followed)))))))

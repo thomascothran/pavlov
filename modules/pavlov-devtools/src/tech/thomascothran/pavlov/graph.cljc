@@ -1,69 +1,41 @@
 (ns tech.thomascothran.pavlov.graph
-  "Graph construction for behavioral program visualization.
+  "Labeled Transition System (LTS) construction for behavioral program analysis
+  and visualization.
 
-  Provides two graph representations:
-
-  - `->lts` - Labeled Transition System using state identifiers as node IDs.
-    States reached via different paths are merged into single nodes, showing
-    convergence. Better for understanding the actual state space.
-
-  Both functions take a map of named bthreads and return a graph with
-  `:nodes` and `:edges` suitable for visualization tooling.
+  `->lts` takes a map of `{bthread-name bthread}` and explores reachable states,
+  merging states reached via different paths into single nodes so convergence
+  and cycles are visible.
 
   ## Nodes
 
-  In the LTS graph, nodes are bprogram states. The program state includes both:
+  In the LTS graph, nodes are bprogram states. Each node includes:
 
-  - the state of all bthreads in the bprogram
-  - the bids proffered by bthreads
+  - the saved state of all active bthreads
+  - the bids proffered by bthreads and their priority tiers
 
-  ## Edges
+  ## Edges & Bid Priority Tiers
 
-  In the LTS graph, the edges are the events that transition the bthread state.
-  These are the events which can be selected, given the priority of the
-  bthreads and the priority of requests in a given bid.
+  Edges are the events that transition from one state to the next.
 
-  ## Branches
+  Ordering between competing bids is expressed via numeric `:priority` on bids
+  (higher number = higher priority, default `0`) or via
+  `tech.thomascothran.pavlov.bthread/with-priority`.
 
-  Branches exist in programs where multiple requested events of equal priority
-  are for selection.
+  At each state, selection finds the highest priority tier that has at least
+  one unblocked requested event (falling through higher tiers whose bids are
+  all blocked or wait-only). All unblocked requested events from bids in that
+  winning tier become outgoing branches. Within a single bid, a set `:request`
+  branches across all unblocked events in the set, whereas an ordered sequence
+  selects its first unblocked event.
 
-  Branches can occur either at the bthread level or the bid level.
-
-  ### Bthread level branching
-
-  To cause branching at the bthread level, bthreads must have equal priority. This
-  is done by passing a map of bthread-name to bthread to `->lts`. To avoid branching
-  at the bthread level, bthreads can be passed as a list of tuples:
-
-  [[:bthread-name bthread] ...]
-
-  ### Bid-level branching
-
-  Branches at the bid level can be created using a set rather than a vector for the
-  requests, like so:
-
-  ```clojure
-  (b/scenario [{:request #{{:type :event-a} {:type :event-b}}}])
-  ```
-
-  This creates a branch in the execution graph.
-
-  ### Combination of branches
-
-  Note that branching compounds.
-
-  First, the eligible bids will be seleted - that is,
-  bids the request unblocked events. If the bthreads are in a map, this will be
-  all bids with unblocked events. If the bthreads are provided in a sequence of tuples
-  then it will be at most one bid.
-
-  Second, the eligible requested events from the eligible bid will be selected.
-  These will then be aggregated together into the total branching events. "
+  Requiring this namespace also loads `tech.thomascothran.pavlov.defaults`, so
+  plain map bthreads, bids, and events work out of the box."
   (:require [tech.thomascothran.pavlov.bid.proto :as bid]
             [tech.thomascothran.pavlov.bprogram.notification :as notification]
             [tech.thomascothran.pavlov.bprogram.state :as state]
             [tech.thomascothran.pavlov.bthread :as b]
+            [tech.thomascothran.pavlov.bthread-map :as bthread-map]
+            [tech.thomascothran.pavlov.defaults]
             [tech.thomascothran.pavlov.event :as event]
             [tech.thomascothran.pavlov.event.selection :as selection]
             [tech.thomascothran.pavlov.search.spawn :as spawn])
@@ -157,7 +129,8 @@
 
     :else
     (let [name->bthread (:name->bthread bp-state)
-          events (selection/prioritized-events (:bthreads-by-priority bp-state)
+          events (selection/prioritized-events (get bp-state :requests-by-priority
+                                                    (:bthreads-by-priority bp-state))
                                                (:bthread->bid bp-state)
                                                ;; Keys are the blocked event types
                                                (:blocks bp-state))]
@@ -170,7 +143,7 @@
                     (= :all dirty) (restore-bthread-states! name->bthread saved)
                     (some? dirty) (restore-bthread-states! name->bthread saved dirty))
                 woken (notification/bthreads-to-notify bp-state e)
-                next-bp-state (state/step bp-state e)
+                next-bp-state (state/step bp-state e woken)
                 next-bp-state (spawn/mark next-bp-state
                                           (spawn/step-error! registry bp-state
                                                              woken next-bp-state))
@@ -201,9 +174,12 @@
     :edges     - Vector of {:from id, :to id, :event e}
     :truncated - true if exploration was cut short by limits
 
+  `bthreads` should be a map of `{bthread-name bthread}` (legacy sequences of
+  `[bthread-name bthread]` pairs are coerced with `(into {} ...)`).
+
   Node data contains:
     :bthread->bid        - Map of bthread name to current bid
-    :bthreads-by-priority - Ordered collection of bthread names
+    :bthreads-by-priority - Descending map of `{priority #{bthread-names}}`
     :saved-bthread-states - Internal bthread state snapshots
     :requests            - Map of requested event -> requesting bthreads
     :waits               - Map of event type -> waiting bthreads
@@ -225,7 +201,8 @@
    ;; Node ids are dense and assigned in discovery order. A node's payload is
    ;; rewritten each time the node is reached, so the last path to reach it
    ;; wins (states that differ only in `:bthreads` share a node).
-   (let [registry (spawn/make-registry)
+   (let [bthreads (bthread-map/coerce "graph/->lts" bthreads)
+         registry (spawn/make-registry)
          root-state (state/init bthreads)
          root-state (spawn/mark root-state
                                 (spawn/init-error! registry bthreads root-state))

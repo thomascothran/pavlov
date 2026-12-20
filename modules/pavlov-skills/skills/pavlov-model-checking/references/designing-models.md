@@ -108,7 +108,7 @@ Add all your scenario completion events to `:possible`, and use `:hot true` wher
 
 ### 3) Add safety bthreads
 
-Once the positive scenarios are modeled, add safety bthreads that emit `:invariant-violated true` for forbidden states (e.g., "no negative payment").
+Once the positive scenarios are modeled, add safety bthreads that emit `:invariant-violated true` for forbidden states (e.g., "no negative payment"). `check/check` automatically wraps `:safety-bthreads` with `(b/with-priority ##Inf bt)` so once a safety bthread requests a violation, higher-priority domain bids cannot starve it (while wait-only safety bids do not affect selection). Keep bthread names disjoint across `:bthreads`, `:environment-bthreads`, and `:safety-bthreads`.
 
 ```clojure
 (require '[tech.thomascothran.pavlov.event :as e])
@@ -130,6 +130,25 @@ Once the positive scenarios are modeled, add safety bthreads that emit `:invaria
 
 This scenario needs no private state. It keeps waiting for `:order/paid` and repeats its function with `:next-step :current`, so valid payments do not stop it from checking later ones. Keep safety scenarios small and targeted to a single violation.
 
-### 4) Iterate with the model checker
+### 4) Match environment stub priority to runtime transport
+
+`:environment-bthreads` stay at default priority `0`. Match each stub's priority to how its events enter in production:
+
+- **In-bthread sync IO adapters and sibling domain modules** run at priority `0`: pass their stubs directly in `:environment-bthreads` without changing priority.
+- **Queued external inputs (`bp/submit-event!`, UI clicks, WebSockets, `pavlov.io`)** run at `bp/external-priority` (`-1000000`) at runtime: wrap those stubs with `b/with-priority` (or `b/shift-priority` when shifting a multi-tier subsystem so its internal tier order is preserved) so domain cascades complete their super-step before the next external event fires.
+
+```clojure
+(require '[tech.thomascothran.pavlov.bprogram :as bp]
+         '[tech.thomascothran.pavlov.bthread :as b])
+
+{:bthreads (domain/make-bthreads)
+ :environment-bthreads
+ (merge (sibling-module-stub/make-bthreads)
+        (update-vals (ui-and-io-stub/make-bthreads)
+                     #(b/with-priority bp/external-priority %)))
+ :safety-bthreads (safety/make-bthreads)}
+```
+
+### 5) Iterate with the model checker
 
 Run `check/check`, inspect violations (see `references/interpret-results.md`), and refine the model and properties before committing to implementation details.

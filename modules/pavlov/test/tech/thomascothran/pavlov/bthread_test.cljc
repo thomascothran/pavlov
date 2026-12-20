@@ -209,7 +209,7 @@
                           {:bid nil :next-step :current}
                           {:bid nil :next-step :first}]]
     (let [error-event (scenario-error-event invalid-result)]
-      (is (= ::b/unhandled-step-fn-error (:type error-event)))
+      (is (= :pavlov/unhandled-step-fn-error (:type error-event)))
       (is (:invariant-violated error-event))
       (is (:terminal error-event)))))
 
@@ -343,8 +343,6 @@
 
     (is (= {:wait-on #{:test-event}
             :request #{:test-event-received}
-            :bthreads nil
-            :hot nil
             :block #{}}
            bid))))
 
@@ -377,14 +375,10 @@
 
     (is (= {:wait-on #{:a :b}
             :request #{:c}
-            :bthreads nil
-            :hot nil
             :block #{}}
            bid-a))
     (is (= {:wait-on #{:a :b}
             :request #{:c}
-            :bthreads nil
-            :hot nil
             :block #{}}
            bid-c))))
 
@@ -508,15 +502,20 @@
           hot [true false nil]]
     (let [thread (make-thread (constantly {:hot hot :request #{:done}
                                            :wait-on #{:extra} :block #{:blocked}
+                                           :priority 5
                                            :bthreads {:child {:request #{:child}}}}))]
       (b/notify! thread nil)
       (let [bid (b/notify! thread :a)]
         (is (= hot (:hot bid)))
+        (is (= 5 (:priority bid)))
         (is (= #{:done} (:request bid)))
         (is (contains? (:wait-on bid) :a))
         (is (contains? (:wait-on bid) :extra))
         (is (= #{:blocked} (:block bid)))
-        (is (= {:child {:request #{:child}}} (:bthreads bid)))))))
+        (is (= {:child {:request #{:child}}} (:bthreads bid)))))
+    (let [nil-thread (make-thread (constantly nil))
+          init-bid (b/notify! nil-thread nil)]
+      (is (= init-bid (b/notify! nil-thread :a))))))
 
 (deftest round-robin-restores-children
   (doseq [advance-before-save [0 1 2 3]]
