@@ -71,12 +71,21 @@
                           :blocked-by (get type->blockers t)})
 
                  normal-selection?
-                 (let [ahead-bthreads (vec (sort-by pr-str (remove requesters winning-bthreads)))
+                 (let [prio-of (fn [bt] (or (get-in now [bt :priority]) 0))
+                       max-req-prio (apply max (map prio-of requesters))
+                       other-winners (remove requesters winning-bthreads)
+                       higher-bthreads (vec (sort-by pr-str
+                                                     (filter #(> (prio-of %) max-req-prio)
+                                                             other-winners)))
                        same-bt-events (vec (sort-by pr-str
                                                     (keep (fn [c]
                                                             (when (some requesters (:requested-by c))
                                                               (:event c)))
-                                                          choices)))]
+                                                          choices)))
+                       ahead-bthreads (if (and (empty? higher-bthreads)
+                                               (empty? same-bt-events))
+                                        (vec (sort-by pr-str other-winners))
+                                        higher-bthreads)]
                    (update acc :deferred conj
                            {:event event
                             :type t

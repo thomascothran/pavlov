@@ -270,12 +270,13 @@
        [:watching {:wait-on #{:refund/gateway-timeout}}]))))
 
 ;; ---------------------------------------------------------------------------
-;; Incident alerts: priority-ordered bthreads and an ordered request vector,
+;; Incident alerts: bid-level priority and an ordered request vector,
 ;; showing blocked and priority-deferred requests together.
 
 (defn make-pager-bthread
   []
-  (b/scenario [{:request [{:type :alert/page-oncall
+  (b/scenario [{:priority 10
+                :request [{:type :alert/page-oncall
                            :service "checkout"
                            :severity :sev1}
                           {:type :alert/page-backup
@@ -359,12 +360,12 @@
 
 (defn make-incident-alerts-config
   []
-  {:bthreads [[:pager (make-pager-bthread)]
-              [:email-digest (make-email-digest-bthread)]
-              [:sms-fallback (make-sms-fallback-bthread)]
-              [:quiet-hours-block-sms (make-quiet-hours-block-sms-bthread)]
-              [:end-quiet-hours (make-end-quiet-hours-bthread)]
-              [:acknowledge-incident (make-acknowledge-incident-bthread)]]})
+  {:bthreads {:pager (make-pager-bthread)
+              :email-digest (make-email-digest-bthread)
+              :sms-fallback (make-sms-fallback-bthread)
+              :quiet-hours-block-sms (make-quiet-hours-block-sms-bthread)
+              :end-quiet-hours (make-end-quiet-hours-bthread)
+              :acknowledge-incident (make-acknowledge-incident-bthread)}})
 
 (def catalogue
   [{:id :account-opening

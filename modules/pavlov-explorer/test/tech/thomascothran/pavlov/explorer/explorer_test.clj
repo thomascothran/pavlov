@@ -287,7 +287,7 @@
     (is (empty? (:deferred (at @tickets [":number 1" ":number 2" ":number 3"
                                          "escalated" ":number 4"])))))
 
-  (testing "ordered bthreads defer lower-priority unblocked requests behind the winner"
+  (testing "higher-priority bids defer lower-priority unblocked requests behind the winner"
     (let [prog (program/build
                 {:id :alerts
                  :name "Alerts"
@@ -295,10 +295,10 @@
                  :make-config
                  (fn []
                    {:bthreads
-                    [[:urgent-push (b/scenario [{:request #{:notify/push}}])]
-                     [:email-digest (b/scenario [{:request #{:notify/email}}])]
-                     [:blocked-low (b/scenario [{:request #{:notify/sms}}])]
-                     [:block-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])]]})})
+                    {:urgent-push (b/scenario [{:priority 10 :request #{:notify/push}}])
+                     :email-digest (b/scenario [{:request #{:notify/email}}])
+                     :blocked-low (b/scenario [{:request #{:notify/sms}}])
+                     :block-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])}})})
           start (at prog [])]
       (is (= [:notify/push] (map :type (:choices start))))
       (is (= [:notify/sms] (map :type (:blocked start)))
@@ -321,16 +321,18 @@
                  :make-config
                  (fn []
                    {:bthreads
-                    {:charge (b/scenario [{:request [:charge/primary :charge/backup]}])}})})
+                    {:charge (b/scenario [{:request [:charge/primary :charge/backup]}])
+                     :audit (b/scenario [{:request #{:audit/ping}}])}})})
           start (at prog [])]
-      (is (= [:charge/primary] (map :type (:choices start))))
+      (is (= [:audit/ping :charge/primary] (sort (map :type (:choices start)))))
       (is (empty? (:blocked start)))
       (is (= [{:event :charge/backup
                :type :charge/backup
                :requested-by [:charge]
                :deferred-by {:bthreads []
                              :same-bthread-events [:charge/primary]}}]
-             (:deferred start)))))
+             (:deferred start))
+          "a tied-priority peer bthread is not blamed for intra-bthread request ordering")))
 
   (testing "a reused-bthread-instance error state does not misreport active requests as deferred"
     (let [child (b/scenario [{:request #{:child/step}}])
@@ -344,7 +346,7 @@
                     {:spawner-1 (b/scenario [{:request #{:other}
                                               :bthreads {:c1 child :c2 child}}])}})})
           start (at prog [])]
-      (is (= [:tech.thomascothran.pavlov.bthread/reused-bthread-instance]
+      (is (= [:pavlov/reused-bthread-instance]
              (map :type (:choices start))))
       (is (empty? (:deferred start))))))
 
@@ -382,10 +384,11 @@
                      :make-config
                      (fn []
                        {:bthreads
-                        [[:urgent-push (b/scenario [{:request [:notify/push :notify/push-fallback]}])]
-                         [:email-digest (b/scenario [{:request #{:notify/email}}])]
-                         [:blocked-sms (b/scenario [{:request #{:notify/sms}}])]
-                         [:no-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])]]})}])
+                        {:urgent-push (b/scenario [{:priority 10
+                                                    :request [:notify/push :notify/push-fallback]}])
+                         :email-digest (b/scenario [{:request #{:notify/email}}])
+                         :blocked-sms (b/scenario [{:request #{:notify/sms}}])
+                         :no-sms (b/scenario [{:block #{:notify/sms} :wait-on #{:sms-ok}}])}})}])
           {:keys [status body]} (GET handler "/p/prioritized")]
       (is (= 200 status))
       (is (str/includes? body "What is being held back · 3"))
@@ -735,7 +738,7 @@
       (is (empty? (:resolved-findings delta-safety)))
       (is (= 1 (count (:unchecked-findings delta-safety))))))
 
-  (testing "muting works on priority-ordered vector bthreads as well as maps"
+  (testing "muting works on legacy vector bthreads as well as maps"
     (let [entry* {:id :ordered
                   :name "Ordered"
                   :description ""
