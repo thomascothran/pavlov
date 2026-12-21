@@ -3,7 +3,7 @@
 Versions are `MAJOR.MINOR.COMMITS`, where `COMMITS` is the repository's
 commit count at release time. All modules share the same version.
 
-## 5.2 (unreleased)
+## 5.3 (unreleased)
 
 ### Breaking change: runtime error events are no longer terminal
 
