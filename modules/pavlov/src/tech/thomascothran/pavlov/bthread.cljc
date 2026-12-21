@@ -80,11 +80,12 @@
   use other bthread constructors:
 
 
-  | Constructor   | Use Case                                    |
-  |---------------|---------------------------------------------|
-  | `scenario`    | Stateful sequence with dynamic cursor control |
-  | `after-all`   | Coordinate multiple prerequisites           |
-  | `request-each`| Request remaining events until all selected |
+  | Constructor       | Use Case                                           |
+  |-------------------|----------------------------------------------------|
+  | `scenario`        | Stateful sequence with dynamic cursor control      |
+  | `after-all`       | Coordinate multiple event-type prerequisites       |
+  | `after-all-where` | Coordinate payload-matched prerequisites |
+  | `request-each`    | Request remaining events until all selected        |
   | `repeat`      | Repeat a bid n times or forever             |
   | `round-robin` | Cycle through bthreads in order             |
   | `step`        | Full control with state management          |
@@ -100,7 +101,7 @@
      + Functions that take bthreads will almost always mutate them
      + Spawn children from function steps, so each spawn gets a new instance
    - `notify!` is for REPL/testing only; bprograms call it internally
-   - Errors in bthreads emit `:pavlov/unhandled-step-fn-error`, and bids with an invalid `:priority` emit `:pavlov/invalid-bid-priority` (both terminal, invariant-violating, at `##Inf` priority). You should catch your own errors and not rely on this
+   - Errors in bthreads emit `:pavlov/unhandled-step-fn-error`, bids with an invalid `:priority` emit `:pavlov/invalid-bid-priority`, and bids with an invalid `:wait-where`/`:block-where` emit `:pavlov/invalid-bid-matcher` (all non-terminal, invariant-violating, at `##Inf` priority; each retires only the offending bthread so consumers decide whether to terminate). You should catch your own errors and not rely on this
    - Return `nil` from a bid to terminate and deregister the bthread
 
    ## Related namespaces and functions
@@ -113,6 +114,8 @@
   (:refer-clojure :exclude [repeat])
   (:require [tech.thomascothran.pavlov.bthread.proto :as proto]
             [tech.thomascothran.pavlov.event :as event]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.internal :as match-internal]
             [tech.thomascothran.pavlov.event.proto :as event-proto]
             [tech.thomascothran.pavlov.bid :as bid]
             [tech.thomascothran.pavlov.bid.proto :as bid-proto]
@@ -243,8 +246,7 @@
                     {:request #{{:type error-event-type
                                  :event event
                                  :error (throwable->data e)
-                                 :invariant-violated true
-                                 :terminal true}}
+                                 :invariant-violated true}}
                      :priority ##Inf})))))))))
 
 (defn bids
@@ -354,12 +356,67 @@
 
 (defn- live-bid?
   "A bid keeps a bthread alive if it has a
-  request, wait or block - but not spawned bthreads"
+  request, wait, block, wait-where, or block-where - but not spawned bthreads"
   [bid]
   (and bid
-       (or (seq (:request bid))
-           (seq (:wait-on bid))
-           (seq (:block bid)))))
+       (or (seq (bid-proto/request bid))
+           (seq (bid-proto/wait-on bid))
+           (seq (bid-proto/block bid))
+           (seq (bid-proto/wait-where bid))
+           (seq (bid-proto/block-where bid)))))
+
+(defn- combine-slot-matchers
+  [matchers]
+  (cond
+    (= 1 (count matchers))
+    (first matchers)
+
+    (some nil? matchers)
+    (let [non-nil (match/any-of (remove nil? matchers))]
+      (cond
+        (nil? non-nil) nil
+        (and (vector? non-nil) (= :or (first non-nil))) (into [:or nil] (rest non-nil))
+        :else [:or nil non-nil]))
+
+    :else
+    (match/any-of matchers)))
+
+(defn- merge-until-into-bid
+  [b until until-where]
+  (let [b (if (map? b) b (bid/->map b))
+        b (if (seq until)
+            (update b :wait-on (fnil into #{}) until)
+            b)]
+    (if (some? until-where)
+      (cond
+        (not (map? until-where))
+        (assoc b :wait-where until-where)
+
+        (empty? until-where)
+        b
+
+        :else
+        (let [existing (get b :wait-where)]
+          (if (or (nil? existing) (map? existing))
+            (assoc b :wait-where (merge-with (fn [m1 m2]
+                                               (combine-slot-matchers [m1 m2]))
+                                             (or existing {})
+                                             until-where))
+            b)))
+      b)))
+
+(defn- matches-until?
+  [event until until-where event-matcher]
+  (when event
+    (let [et (event-proto/type event)]
+      (or (and until (contains? until et))
+          (boolean
+           (when (and (map? until-where) (contains? until-where et))
+             (match-internal/safe-matches? event-matcher
+                                           (get until-where et)
+                                           event
+                                           nil
+                                           et)))))))
 (defn scenario
   "Create a stateful bthread from a finite sequence of scenario steps.
 
@@ -386,7 +443,13 @@
   Options:
   - `:initial-state` - any immutable value supplied to the first function step
   - `:label` - a function `(fn [bthread] -> label)` for debugging, as in `step`
-  - `:until` - a set of events on which the bthread should shut down.
+  - `:until` - a set of event types on which the bthread should shut down
+  - `:until-where` - a `{event-type matcher}` map of event matchers on which
+    the bthread should shut down (validated by the bprogram on bid collection,
+    emitting `:pavlov/invalid-bid-matcher` on invalid matchers)
+  - `:event-matcher` - optional `EventMatcher` implementation used to evaluate
+    `:until-where` when using an isolated non-global matcher (defaults to
+    `match/default-matcher`)
 
   Example:
   ```clojure
@@ -404,29 +467,29 @@
                            :order-id (:order-id state)}}}
          :next-step :first}))]
    {:initial-state {}
-    :until #{:workflow/cancelled})
+    :until #{:workflow/cancelled}
+    :until-where {:order/cancelled {:order-id order-id}}})
   ```"
   ([xs]
    (scenario xs nil))
   ([xs config]
    (let [until (get config :until)
+         until-where (get config :until-where)
+         event-matcher (or (get config :event-matcher) match/default-matcher)
+         has-until-where? (and (some? until-where)
+                               (not (and (map? until-where) (empty? until-where))))
+         has-until? (boolean (or (seq until) has-until-where?))
          wait-on-wrapper
          (fn [step]
-           (cond (nil? until) step
+           (cond (not has-until?) step
                  (fn? step)
                  (fn [m]
                    (let [result (step m)]
                      (cond-> result
                        (live-bid? (:bid result))
-                       (update-in [:bid :wait-on]
-                                  (fnil into #{})
-                                  until))))
-                 (and (map? step)
-                      (live-bid? step))
-                 (update step
-                         :wait-on
-                         (fnil into #{})
-                         until)
+                       (update :bid merge-until-into-bid until until-where))))
+                 (live-bid? step)
+                 (merge-until-into-bid step until until-where)
                  :else step))
 
          steps (into [] (map wait-on-wrapper) xs)
@@ -434,10 +497,8 @@
 
      (step
       (fn [internal-state event]
-        (when-not (and event
-                       until
-                       (contains? until
-                                  (event-proto/type event)))
+        (when-not (and has-until?
+                       (matches-until? event until until-where event-matcher))
           (let [internal-state (or internal-state
                                    {:cursor 0
                                     :scenario-state initial-state})
@@ -594,6 +655,157 @@
               (if (= event-types seen-event-types)
                 [(assoc new-state :done true) (f new-events)]
                 [new-state default-bid]))))))
+
+(defn- normalize-after-all-clause
+  [clause idx]
+  (when-not (and (vector? clause)
+                 (= 2 (count clause)))
+    (throw (ex-info "after-all-where clause must be a [event-type matcher] vector"
+                    {:clause clause
+                     :index idx})))
+  {:event-type (nth clause 0)
+   :matcher (nth clause 1)})
+
+(defn- pending-after-all-where-bid
+  [slots remaining-indices]
+  #?(:squint
+     (if (some (fn [idx]
+                 (not (string? (:event-type (nth slots idx)))))
+               remaining-indices)
+       (let [m (js/Map.)]
+         (doseq [idx remaining-indices]
+           (let [{:keys [event-type matcher]} (nth slots idx)]
+             (.set m event-type matcher)))
+         (when (pos? (.-size m))
+           {:wait-where m}))
+       (let [grouped-matchers
+             (reduce (fn [acc idx]
+                       (let [{:keys [event-type matcher]} (nth slots idx)]
+                         (update acc event-type (fnil conj []) matcher)))
+                     {}
+                     remaining-indices)
+             pending-wait-where
+             (reduce-kv (fn [acc event-type matchers]
+                          (assoc acc event-type (combine-slot-matchers matchers)))
+                        {}
+                        grouped-matchers)]
+         (when (seq pending-wait-where)
+           {:wait-where pending-wait-where})))
+     :default
+     (let [grouped-matchers
+           (reduce (fn [acc idx]
+                     (let [{:keys [event-type matcher]} (nth slots idx)]
+                       (update acc event-type (fnil conj []) matcher)))
+                   {}
+                   remaining-indices)
+           pending-wait-where
+           (reduce-kv (fn [acc event-type matchers]
+                        (assoc acc event-type (combine-slot-matchers matchers)))
+                      {}
+                      grouped-matchers)]
+       (when (seq pending-wait-where)
+         {:wait-where pending-wait-where}))))
+
+(defn- find-matching-slot-index
+  [slots remaining-indices event event-matcher]
+  (let [et (event-proto/type event)]
+    (reduce (fn [_ idx]
+              (let [slot (nth slots idx)]
+                (when (= (:event-type slot) et)
+                  (when (match-internal/safe-matches? event-matcher
+                                                      (:matcher slot)
+                                                      event
+                                                      nil
+                                                      et)
+                    (reduced idx)))))
+            nil
+            remaining-indices)))
+
+(defn after-all-where
+  "Create a bthread that waits for all specified prerequisite clauses before
+  proceeding.
+
+  `clauses` must be a non-empty, non-map collection (vector, list/seq, or set)
+  where every clause is a 2-element vector `[event-type matcher]`. Matchers and
+  event types are validated by the bprogram on bid collection (emitting
+  `:pavlov/invalid-bid-matcher` on invalid matchers or event types), keeping
+  construction load-order safe and polymorphic via `match/matches?` (no special
+  sentinel value is reserved). For unconditional event-type joins, use
+  `after-all`.
+
+  Optional `opts` supports:
+  - `:event-matcher` - optional `EventMatcher` implementation used when using
+    an isolated non-global matcher (defaults to `match/default-matcher`)
+
+  Each pending clause retires independently when satisfied, and each incoming
+  event consumes at most one pending clause (the first matching remaining
+  clause in declaration order), so duplicate clauses require distinct events
+  and scatter-gather joins on the same event type are supported. If multiple
+  clauses for the same event type overlap (one matcher subsumes another),
+  order more specific clauses before broader ones—or keep clauses disjoint—so
+  an earlier broader clause does not greedily consume an event intended for a
+  narrower clause.
+
+  Intermediate bids emit only still-pending `:wait-where` matchers (combining
+  multiple remaining matchers for the same event type via `match/any-of`).
+
+  Once every clause is satisfied, calls `(f matched-events)` and terminates on
+  the following notification. When `clauses` is sequential (vector, list, seq),
+  `matched-events` is a vector ordered positionally by clause declaration; when
+  `clauses` is a set, `matched-events` is a vector in arrival order.
+
+  Example:
+  ```clojure
+  (b/after-all-where
+   [[:http/response {:request-id \"r1\"}]
+    [:http/response {:request-id \"r2\"}]]
+   (fn [[r1 r2]]
+     {:request #{{:type :order/ready :r1 r1 :r2 r2}}}))
+  ```"
+  ([clauses f]
+   (after-all-where clauses f nil))
+  ([clauses f opts]
+   (when-not (or (sequential? clauses) (set? clauses))
+     (throw (ex-info "after-all-where clauses must be a vector, sequence, or set"
+                     {:clauses clauses})))
+   (let [sequential-input? (sequential? clauses)
+         event-matcher (or (get opts :event-matcher) match/default-matcher)
+         raw-clauses (vec clauses)
+         _ (when (empty? raw-clauses)
+             (throw (ex-info "after-all-where requires at least one clause"
+                             {:clauses clauses})))
+         slots (vec (map-indexed (fn [idx clause]
+                                   (normalize-after-all-clause clause idx))
+                                 raw-clauses))
+         initial-state {:done false
+                        :remaining-indices (vec (range (count slots)))
+                        :matched (if sequential-input?
+                                   (mapv (constantly nil) slots)
+                                   [])}]
+     (step (fn [prev-state event]
+             (let [state (or prev-state initial-state)]
+               (if (get state :done)
+                 [state nil]
+                 (let [remaining-indices (get state :remaining-indices)]
+                   (if (nil? event)
+                     [state (pending-after-all-where-bid slots remaining-indices)]
+                     (if-some [matched-idx (find-matching-slot-index slots remaining-indices event event-matcher)]
+                       (let [next-remaining (into [] (remove #(= % matched-idx)) remaining-indices)
+                             matched (get state :matched)
+                             next-matched (if sequential-input?
+                                            (assoc matched matched-idx event)
+                                            (conj matched event))]
+                         (if (empty? next-remaining)
+                           [(assoc state
+                                   :done true
+                                   :remaining-indices next-remaining
+                                   :matched next-matched)
+                            (f next-matched)]
+                           [(assoc state
+                                   :remaining-indices next-remaining
+                                   :matched next-matched)
+                            (pending-after-all-where-bid slots next-remaining)]))
+                       [state (pending-after-all-where-bid slots remaining-indices)]))))))))))
 
 (defn- request-each-bid
   [remaining]
@@ -816,31 +1028,32 @@
   (priority/validate-priority-delta! delta)
   (wrap-bid-priority bthread apply-priority-shift delta))
 
-(defn- thread*
-  [forms]
-  (let [binding-vector (first forms)
-        _ (assert (= 2 (count binding-vector))
-                  "Only two arguments, for previous state and the event")
-        event (second binding-vector)
-        init-key (second forms)
-        init-case (nth forms 2)
-        _ (assert (= init-key :pavlov/init)
-                  "Must provide :pavlov/init case")
-        cases (->> (rest forms)
-                   (drop 2)
-                   (partition 2)
-                   (mapcat (fn [[fst snd]]
-                             [(into '() (if (keyword? fst)
-                                          [fst] fst))
-                              snd])))
-        default-case (when (odd? (count (rest forms)))
-                       (last (rest forms)))]
-    `(step (fn ~binding-vector
-             (let [event-type# (event/type ~event)]
-               (case event-type#
-                 nil ~init-case
-                 ~@cases
-                 ~default-case))))))
+#?(:clj
+   (defn- thread*
+     [forms]
+     (let [binding-vector (first forms)
+           _ (assert (= 2 (count binding-vector))
+                     "Only two arguments, for previous state and the event")
+           event (second binding-vector)
+           init-key (second forms)
+           init-case (nth forms 2)
+           _ (assert (= init-key :pavlov/init)
+                     "Must provide :pavlov/init case")
+           cases (->> (rest forms)
+                      (drop 2)
+                      (partition 2)
+                      (mapcat (fn [[fst snd]]
+                                [(into '() (if (keyword? fst)
+                                             [fst] fst))
+                                 snd])))
+           default-case (when (odd? (count (rest forms)))
+                          (last (rest forms)))]
+       `(step (fn ~binding-vector
+                (let [event-type# (event/type ~event)]
+                  (case event-type#
+                    nil ~init-case
+                    ~@cases
+                    ~default-case)))))))
 
 #?(:clj
    (defmacro thread

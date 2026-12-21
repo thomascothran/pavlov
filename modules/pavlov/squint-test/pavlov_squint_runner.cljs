@@ -8,7 +8,10 @@
             [tech.thomascothran.pavlov.bprogram.notification-test]
             [tech.thomascothran.pavlov.bprogram.priority-test]
             [tech.thomascothran.pavlov.bprogram.state-test]
+            [tech.thomascothran.pavlov.bprogram.where-index-test]
+            [tech.thomascothran.pavlov.bprogram.where-test]
             [tech.thomascothran.pavlov.bthread-test]
+            [tech.thomascothran.pavlov.event.match-test]
             [tech.thomascothran.pavlov.event.selection.prioritized-bids-test]
             [tech.thomascothran.pavlov.event.selection.prioritized-events-test]
             [tech.thomascothran.pavlov.io-test]))
@@ -24,7 +27,10 @@
        'tech.thomascothran.pavlov.bprogram.notification-test
        'tech.thomascothran.pavlov.bprogram.priority-test
        'tech.thomascothran.pavlov.bprogram.state-test
+       'tech.thomascothran.pavlov.bprogram.where-index-test
+       'tech.thomascothran.pavlov.bprogram.where-test
        'tech.thomascothran.pavlov.bthread-test
+       'tech.thomascothran.pavlov.event.match-test
        'tech.thomascothran.pavlov.event.selection.prioritized-bids-test
        'tech.thomascothran.pavlov.event.selection.prioritized-events-test
        'tech.thomascothran.pavlov.io-test)

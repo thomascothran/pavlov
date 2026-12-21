@@ -17,6 +17,7 @@ The following are important pavlov idioms.
 5. All the bthreads in an application don't need to be created when the bprogram starts. A bthread can listen for the triggering event and then its bid can create the bthreads for that workflow. This also allows those bthread constructors to be passed arguments on init from the triggering event, which can be useful
 6. A bthread given in `:bthreads` must be a new instance each time it is spawned. Spawn from a function step, e.g. `(fn [{:keys [event]}] {:bid {:bthreads {:child (make-child event)}}})`, never from a literal step or a `def`: a literal step hands over the same instance every time it runs (in a loop, on a second spawn, or on a second model-checker path), and a reused instance carries on from where it was. The model checker reports a reused instance as a `:pavlov/reused-bthread-instance` safety violation. Plain map bthreads are stateless and may be spawned repeatedly.
 7. Pass bthreads as a map `{bthread-name bthread}` to `tech.thomascothran.pavlov.bprogram` (`execute!`, `make-program!`). Every bid defaults to numeric `:priority 0` (higher numbers win; blocked or wait-only higher tiers fall through to lower tiers). Use explicit `:block` / `:wait-on` for behavioral ordering; use numeric bid `:priority`—`(b/with-priority n bthread)` for a non-zero default on bids that omit `:priority`, or `(b/shift-priority delta bthread)` to shift every bid in a multi-tier subsystem by a finite offset while preserving its internal ordering—for urgent preemption or negative fallback tiers. Queued external events (`bp/submit-event!`, `pavlov.io`) run at `bp/external-priority` (`-1000000`), and `execute!` deadlocks emit `:pavlov/deadlock` at `##-Inf`.
+8. When waiting on or blocking a payload-filtered subset of an event type (per-entity holds, thresholds, correlation IDs), use pure-EDN event matchers under `:wait-where` and `:block-where` (`{event-type matcher}`, exposed via the non-breaking `bid.proto/ConditionalBid` protocol), `b/scenario`'s `:until-where`, and `b/after-all-where` (taking a vector, list, or set of `[event-type matcher]` clauses with single-slot consumption and positional results for sequential inputs; `b/after-all` remains set-only `#{...}`) rather than splitting event types per entity. Matchers are evaluated via `tech.thomascothran.pavlov.event.match.proto/EventMatcher` (defaulting to `tech.thomascothran.pavlov.event.match/matches?`, or a custom `:event-matcher` passed to `state/init`, `bprogram`, `graph/->lts`, `model.check/check`, or `pavlov.test/scenario`): plain-map recursive submaps, leaf ops `:=`, `:<`, `:<=`, `:>`, `:>=`, `:member?` (2-arg field form and 1-arg scalar form; 2-arg `[:= k nil]` requires a lookupable target) plus `[:contains? k]`, combinators `:and`, `:or`, `:not`, 3-branch `:if`, path/collection ops `:at` (only operator taking a path vector), `:some`, `:every`, and custom `defmethod` / `EventMatcher` extensions. Devtools use `[event-type matcher]` clauses in `model.check/check` (`:possible-where`), and `(match/where event-type matcher)` predicates in `nav/to`, `nav/follow`, and `pavlov.test/scenario`.
 
 ## Choose your path
 
@@ -33,6 +34,7 @@ The following are important pavlov idioms.
 
 (doc 'tech.thomascothran.pavlov.bthread)
 (doc 'tech.thomascothran.pavlov.bprogram)
+(doc 'tech.thomascothran.pavlov.event.match)
 (doc 'tech.thomascothran.pavlov.bthread/scenario)
 (doc 'tech.thomascothran.pavlov.bthread/with-priority)
 (doc 'tech.thomascothran.pavlov.bthread/shift-priority)
@@ -63,6 +65,8 @@ The following are important pavlov idioms.
 (slurp (io/resource "tech/thomascothran/pavlov/bprogram_test.cljc"))
 (slurp (io/resource "tech/thomascothran/pavlov/bprogram/execute_test.cljc"))
 (slurp (io/resource "tech/thomascothran/pavlov/bprogram/priority_test.cljc"))
+(slurp (io/resource "tech/thomascothran/pavlov/event/match_test.cljc"))
+(slurp (io/resource "tech/thomascothran/pavlov/bprogram/where_test.cljc"))
 ```
 
 These files can be large, so search the strings for the functions you're looking for.

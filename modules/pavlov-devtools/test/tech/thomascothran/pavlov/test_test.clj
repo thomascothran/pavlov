@@ -2,6 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [tech.thomascothran.pavlov.test :as ptest]
             [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.proto :as match-proto]
             [tech.thomascothran.pavlov.bthread :as b]))
 
 (deftest test-scenario-success
@@ -100,3 +102,52 @@
        clojure.lang.ExceptionInfo
        #"test/scenario must be a map"
        (ptest/scenario [:not-a-pair] [:event-a]))))
+
+(deftest scenario-supports-match-where-predicates
+  (let [withdraw-99 {:type :account/withdraw :account-id "acct-99" :amount 250}
+        withdraw-42 {:type :account/withdraw :account-id "acct-42" :amount 100}]
+    (let [bthreads {:start (b/bids [{:request #{:session/open}}
+                                    {:request #{withdraw-99}}
+                                    {:request #{{:type :done :terminal true}}}])}
+          result (ptest/scenario bthreads
+                                 [:session/open
+                                  (match/where :account/withdraw {:account-id "acct-99"})
+                                  :done])]
+      (is (true? (:success result))))
+
+    (let [bthreads {:start (b/bids [{:request #{:session/open}}
+                                    {:request #{withdraw-42}}
+                                    {:request #{{:type :done :terminal true}}}])}
+          result (ptest/scenario bthreads
+                                 [:session/open
+                                  (match/where :account/withdraw {:account-id "acct-99"})
+                                  :done])]
+      (is (false? (:success result)))
+      (is (= :session/open (:stuck-at result))))
+
+    (let [bthreads {:start (b/bids [{:request #{{:type :move :x 0 :y 1}}}
+                                    {:request #{{:type :done :terminal true}}}])}
+          result (ptest/scenario bthreads
+                                 [[:move {:x 0 :y 1}] :done])]
+      (is (false? (:success result))))
+
+    (let [custom-matcher
+          (reify match-proto/EventMatcher
+            (matches? [_ matcher event]
+              (if (and (vector? matcher) (= :custom/vip? (first matcher)))
+                (= (second matcher) (:tier event))
+                (match-proto/matches? match/default-matcher matcher event)))
+            (matcher-problem [_ matcher]
+              (if (and (vector? matcher)
+                       (= 2 (count matcher))
+                       (= :custom/vip? (first matcher)))
+                nil
+                (match-proto/matcher-problem match/default-matcher matcher))))
+          bthreads {:orders (b/bids [{:request #{{:type :order/submit :tier :gold}}}
+                                     {:request #{{:type :done :terminal true}}}])}
+          result (ptest/scenario bthreads
+                                 [(match/where :order/submit [:custom/vip? :gold]
+                                               {:event-matcher custom-matcher})
+                                  :done]
+                                 {:event-matcher custom-matcher})]
+      (is (true? (:success result))))))

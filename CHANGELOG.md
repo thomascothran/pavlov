@@ -3,6 +3,40 @@
 Versions are `MAJOR.MINOR.COMMITS`, where `COMMITS` is the repository's
 commit count at release time. All modules share the same version.
 
+## 5.2 (unreleased)
+
+### Breaking change: runtime error events are no longer terminal
+
+Previously, Pavlov's runtime error events — `:pavlov/unhandled-step-fn-error`,
+`:pavlov/invalid-bid-priority`, and `:pavlov/invalid-bid-matcher` — carried
+`:terminal true`, which forced the entire bprogram to shut down immediately.
+
+Now these events are **non-terminal** (they still run at `##Inf` priority
+with `:invariant-violated true`). When one is selected, Pavlov retires only
+the offending bthread and lets the rest of the bprogram continue, leaving the
+decision of whether to terminate up to the consumer.
+
+#### What can break
+
+1. **Programs expecting `execute!` to stop on a bthread error.** If other
+   bthreads remain active after the offending bthread is retired, execution now
+   continues instead of returning the error event as the terminal result.
+2. **To restore terminate-on-error behavior**, add a bthread that waits on the
+   error event(s) and requests a `:terminal true` event:
+
+   ```clojure
+   (b/bids [{:wait-on #{:pavlov/unhandled-step-fn-error
+                        :pavlov/invalid-bid-priority
+                        :pavlov/invalid-bid-matcher}}
+            {:request #{{:type :app/fatal-error :terminal true}}
+             :priority ##Inf}])
+   ```
+
+3. **Model checking.** `check/check` still reports all three events as safety
+   violations via `:invariant-violated true`. Because they no longer end the
+   trace, the checker also explores how the remaining bthreads behave after the
+   offending bthread retires.
+
 ## 5.1 (unreleased)
 
 ### Breaking change: external events can be blocked (#24)

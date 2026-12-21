@@ -276,15 +276,23 @@
          (not= ##Inf priority)
          (not (zero? priority)))))
 
+(defn- where-chips
+  [where-map kind]
+  (for [[event-type matcher] (sort-by (comp pr-str key) where-map)]
+    [:span {:class (str "chip " kind)}
+     (str (pr-str event-type) " " (pr-str matcher))]))
+
 (defn- blocker-release
-  [wait-on request]
-  (if (and (empty? wait-on) (empty? request))
+  [wait-on wait-where request]
+  (if (and (empty? wait-on) (empty? wait-where) (empty? request))
     [:span.dim "waiting for nothing"]
     (interpose
      [:span.dim " · "]
      (remove nil?
              [(when (seq wait-on)
                 (list [:span.muted "waiting for "] (chips wait-on "wait")))
+              (when (seq wait-where)
+                (list [:span.muted "waiting where "] (where-chips wait-where "wait")))
               (when (seq request)
                 (list [:span.muted "requesting "] (chips request "req")))]))))
 
@@ -298,10 +306,10 @@
     (fields-html item false)
     [:div.by "requested by " (requesters program requested-by)]
     [:ul.blockers
-     (for [{:keys [bthread wait-on request]} blocked-by]
+     (for [{:keys [bthread wait-on wait-where request]} blocked-by]
        [:li.blocker
         [:div.blocker-by (pill (role-of program bthread)) " " [:span.mono (name-html bthread)]]
-        [:div.blocker-wait (blocker-release wait-on request)]])]]
+        [:div.blocker-wait (blocker-release wait-on wait-where request)]])]]
    [:details.more
     [:summary "details"]
     [:div.edn (pretty event 56)]]])
@@ -351,14 +359,14 @@
     [:section {:class cls}
      [:h2 "Open promises" (when (seq promises) (str " · " (count promises)))]
      (if (seq promises)
-       (for [{:keys [bthread wait-on request]} promises]
+       (for [{:keys [bthread wait-on wait-where request]} promises]
          [:div {:class (str "promise-item" (when broken? " broken"))}
           [:div.promise-head
            (pill (role-of program bthread))
            [:span.mono (name-html bthread)]
            [:span {:class (str "pill " (if broken? "blocked" "hot"))}
             (if broken? "unfulfilled" "hot")]]
-          [:div.promise-wait (blocker-release wait-on request)]])
+          [:div.promise-wait (blocker-release wait-on wait-where request)]])
        [:p.dim "No open promises."])]))
 
 (defn- toggle-mute-opts
@@ -372,10 +380,16 @@
       (dissoc opts :muted :baseline))))
 
 (defn- bthread-item
-  [program {:keys [changed trace]} opts bthread-name {:keys [state priority request wait-on block hot?]} index]
+  [program {:keys [changed trace]} opts bthread-name {:keys [state priority request wait-on block wait-where block-where hot?]} index]
   (let [muted? (contains? (:muted program) bthread-name)
         mutable? (contains? (:roles program) bthread-name)
-        finished? (and (not muted?) (empty? request) (empty? wait-on) (empty? block) (not hot?))
+        finished? (and (not muted?)
+                       (empty? request)
+                       (empty? wait-on)
+                       (empty? block)
+                       (empty? wait-where)
+                       (empty? block-where)
+                       (not hot?))
         changed? (and (not muted?) (contains? changed bthread-name))
         role (role-of program bthread-name)
         show-prio? (and (not muted?) (not finished?) (show-priority? role priority))
@@ -398,7 +412,9 @@
                     (remove nil?
                             [(when (seq request) (str "requesting " (count request)))
                              (when (seq wait-on) (str "waiting for " (count wait-on)))
-                             (when (seq block) (str "blocking " (count block)))])))]]
+                             (when (seq wait-where) (str "waiting where " (count wait-where)))
+                             (when (seq block) (str "blocking " (count block)))
+                             (when (seq block-where) (str "blocking where " (count block-where)))])))]]
       [:dl.bt-body
        (if muted?
          [:dd.muted "Omitted in this What-If run. Unmute to restore it."]
@@ -407,7 +423,11 @@
             (list [:dt.label "Priority"] [:dd [:span.chip.priority (pr-str priority)]]))
           [:dt.label "Requesting"] [:dd (chips request "req")]
           [:dt.label "Waiting for"] [:dd (chips wait-on "wait")]
+          (when (seq wait-where)
+            (list [:dt.label "Waiting where"] [:dd (where-chips wait-where "wait")]))
           [:dt.label "Blocking"] [:dd (chips block "block")]
+          (when (seq block-where)
+            (list [:dt.label "Blocking where"] [:dd (where-chips block-where "block")]))
           (when-not finished?
             (list [:dt.label "Internal state"] [:dd [:span.chip.state (pr-str state)]]))))
        (when source

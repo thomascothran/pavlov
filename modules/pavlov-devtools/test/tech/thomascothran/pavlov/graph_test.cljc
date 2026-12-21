@@ -619,3 +619,43 @@
                    events))]
       (is (not (:truncated lts)))
       (is (= [:validate :work :fallback] path)))))
+
+(deftest lts-supports-wait-where-block-where-and-converges
+  (testing "block-where prunes matching events and node payload keeps matchers on :bthread->bid only"
+    (let [lts (graph/->lts
+               {:sender (b/bids [{:request #{{:type :wire/send :amount 25000 :dual-approved? false}
+                                             {:type :wire/send :amount 500 :dual-approved? false}
+                                             {:type :wire/send :amount 25000 :dual-approved? true}}}])
+                :compliance {:block-where {:wire/send [:and
+                                                       [:> :amount 10000]
+                                                       [:not {:dual-approved? true}]]}}
+                :watcher {:wait-where {:wire/send {:dual-approved? true}}}}
+               {:max-nodes 20})
+          root-node (get (:nodes lts) (:root lts))
+          root-events (set (map :event (filter #(= (:root lts) (:from %)) (:edges lts))))]
+      (is (not (:truncated lts)))
+      (is (= #{{:type :wire/send :amount 500 :dual-approved? false}
+               {:type :wire/send :amount 25000 :dual-approved? true}}
+             root-events))
+      (is (not (contains? root-node :wait-where)))
+      (is (not (contains? root-node :block-where)))
+      (is (= {:wait-where {:wire/send {:dual-approved? true}}}
+             (get-in root-node [:bthread->bid :watcher])))
+      (is (= {:block-where {:wire/send [:and
+                                        [:> :amount 10000]
+                                        [:not {:dual-approved? true}]]}}
+             (get-in root-node [:bthread->bid :compliance])))))
+
+  (testing "pure EDN matchers converge in cyclic LTS without state explosion"
+    (let [cyclic (b/step
+                  (fn [st _]
+                    (if (= :a st)
+                      [:b {:request #{{:type :ping :n 1}}
+                           :wait-where {:ping {:n 1}}
+                           :block-where {:ping [:> :n 10]}}]
+                      [:a {:request #{{:type :ping :n 2}}
+                           :wait-where {:ping {:n 2}}
+                           :block-where {:ping [:> :n 10]}}])))
+          lts (graph/->lts {:cyclic cyclic} {:max-nodes 20})]
+      (is (not (:truncated lts)))
+      (is (= 2 (count (:nodes lts)))))))

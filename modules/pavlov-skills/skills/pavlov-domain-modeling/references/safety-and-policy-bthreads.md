@@ -57,4 +57,13 @@ Both examples keep waiting for `:foo/found` and use `:next-step :current` to han
 
 The policy example blocks `:foo/colorize` without modifying the scenario namespace. That is the core benefit: additive constraints with low co-change.
 
-Prefer explicit `:block` and `:wait-on` for behavioral ordering between scenarios. Reach for bid `:priority` (or `b/with-priority` for a single default tier, and `b/shift-priority` to shift a multi-tier subsystem while preserving its internal tier order) only when you genuinely need urgent preemption (positive priority) or a fallback that runs only after normal domain work settles (negative priority).
+When a policy rule applies only to a subset of events sharing an event type (e.g. blocking withdrawals for a specific `account-id`, or blocking unapproved wires above a threshold), prefer `:block-where` and `:wait-where` with pure-EDN event matchers (`tech.thomascothran.pavlov.event.match` — supporting plain submaps, 2-arg/1-arg `:=`, `:<`, `:<=`, `:>`, `:>=`, `:member?`, `[:contains? k]`, `:and`, `:or`, `:not`, 3-branch `:if`, `:at` path navigation, `:some`, and `:every`) instead of encoding entity IDs or thresholds into event type names. For payload-matched joins, use `b/after-all-where` (keeping `b/after-all` for unconditional `#{event-types}` sets); in model checks, verify allowed vs. blocked payloads with `:possible-where`:
+
+```clojure
+{:block-where
+ {:wire/send [:and
+              [:> :amount 10000]
+              [:not {:dual-approved? true}]]}}
+```
+
+Prefer explicit `:block` / `:block-where` and `:wait-on` / `:wait-where` for behavioral ordering between scenarios. Reach for bid `:priority` (or `b/with-priority` for a single default tier, and `b/shift-priority` to shift a multi-tier subsystem while preserving its internal tier order) only when you genuinely need urgent preemption (positive priority) or a fallback that runs only after normal domain work settles (negative priority).

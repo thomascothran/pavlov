@@ -273,3 +273,97 @@
                  :states {:bad {::sc/invariant-violated true}}}
           bid (sc/state->bid chart {:_state :bad})]
       (is (= ##Inf (:priority bid))))))
+
+(deftest state-bids-preserve-and-combine-where-clauses
+  (testing "single :wait-where and :block-where pass through unchanged"
+    (let [chart {:id :single-where :initial :a
+                 :states {:a {::sc/bid {:wait-where {:ev {:id 1}}
+                                        :block-where {:withdraw {:account-id "a1"}}}}}}
+          bid (sc/state->bid chart {:_state :a})]
+      (is (= {:ev {:id 1}} (:wait-where bid)))
+      (is (= {:withdraw {:account-id "a1"}} (:block-where bid)))))
+
+  (testing "combines distinct matchers across parallel regions into [:or ...] and deduplicates equal ones"
+    (let [chart {:id :par-where :type :parallel
+                 :regions
+                 {:left {:initial :l
+                         :states {:l {::sc/bid {:block-where {:withdraw {:account-id "a1"}
+                                                              :shared {:same true}}
+                                                :wait-where {:cleared {:account-id "a1"}}}}}}
+                  :right {:initial :r
+                          :states {:r {::sc/bid {:block-where {:withdraw {:account-id "a2"}
+                                                               :shared {:same true}}
+                                                 :wait-where {:cleared {:account-id "a2"}}}}}}}}
+          bid (sc/state->bid chart {:_state {:left :l :right :r}})]
+      (is (= {:withdraw [:or {:account-id "a1"} {:account-id "a2"}]
+              :shared {:same true}}
+             (:block-where bid)))
+      (is (= {:cleared [:or {:account-id "a1"} {:account-id "a2"}]}
+             (:wait-where bid)))))
+
+  (testing "flattens and deduplicates nested [:or ...] across parallel regions via match/any-of"
+    (let [chart {:id :par-nested-or :type :parallel
+                 :regions
+                 {:left {:initial :l
+                         :states {:l {::sc/bid {:block-where {:withdraw [:or {:account-id "a1"} {:account-id "a2"}]}
+                                                :wait-where {:cleared [:or {:id 1} {:id 2}]}}}}}
+                  :right {:initial :r
+                          :states {:r {::sc/bid {:block-where {:withdraw [:or {:account-id "a2"} {:account-id "a3"}]}
+                                                 :wait-where {:cleared [:or {:id 2} {:id 3}]}}}}}}}
+          bid (sc/state->bid chart {:_state {:left :l :right :r}})]
+      (is (= {:withdraw [:or {:account-id "a1"} {:account-id "a2"} {:account-id "a3"}]}
+             (:block-where bid)))
+      (is (= {:cleared [:or {:id 1} {:id 2} {:id 3}]}
+             (:wait-where bid)))))
+
+  (testing "node :wait-where gates its own :on event so :wait-on does not shadow :wait-where"
+    (let [chart {:id :gated-http :initial :waiting
+                 :states
+                 {:waiting {:on {:http/resp :done
+                                 :http/cancel :cancelled}
+                            ::sc/bid {:wait-where {:http/resp {:req-id "req-1"}}}}
+                  :done {::sc/bid {:request #{:finished}}}
+                  :cancelled {}}}
+          bt (sc/bthread chart)
+          bid (sc/state->bid chart {:_state :waiting})]
+      (is (= #{:http/cancel} (:wait-on bid)))
+      (is (= {:http/resp {:req-id "req-1"}} (:wait-where bid)))
+      (let [s0 (program/init {:chart bt})
+            s1 (program/step s0 {:type :http/resp :req-id "WRONG-ID"})]
+        (is (= :waiting (:_state (b/state bt)))
+            "Non-matching :http/resp must not wake the chart or trigger :on transition")
+        (is (= #{:http/cancel} (get-in s1 [:bthread->bid :chart :wait-on])))
+        (let [s2 (program/step s1 {:type :http/resp :req-id "req-1"})]
+          (is (= :done (:_state (b/state bt)))
+              "Matching :http/resp wakes the chart and triggers :on transition")
+          (is (= #{:finished} (get-in s2 [:bthread->bid :chart :request])))))))
+
+  (testing "ungated parallel sibling :on or explicit :wait-on preserves :wait-on alongside :wait-where"
+    (let [parallel-chart
+          {:id :par-mixed-wait :type :parallel
+           :regions
+           {:gated {:initial :w
+                    :states {:w {:on {:http/resp :done}
+                                 ::sc/bid {:wait-where {:http/resp {:id 1}}}}
+                             :done {}}}
+            :observer {:initial :o
+                       :states {:o {:on {:http/resp :logged}}
+                                :logged {}}}}}
+          bid (sc/state->bid parallel-chart {:_state {:gated :w :observer :o}})]
+      (is (= #{:http/resp} (:wait-on bid)))
+      (is (= {:http/resp {:id 1}} (:wait-where bid))))
+    (let [explicit-chart
+          {:id :explicit-wait :initial :w
+           :states {:w {:on {:http/resp :done}
+                        ::sc/bid {:wait-on #{:http/resp}
+                                  :wait-where {:http/resp {:id 1}}}}
+                    :done {}}}
+          bid (sc/state->bid explicit-chart {:_state :w})]
+      (is (= #{:http/resp} (:wait-on bid)))
+      (is (= {:http/resp {:id 1}} (:wait-where bid)))))
+
+  (testing "forwards invalid :block-where so Pavlov emits :pavlov/invalid-bid-matcher"
+    (let [chart {:id :bad-where :initial :a
+                 :states {:a {::sc/bid {:block-where [:not-a-map]}}}}
+          s (program/init {:chart (sc/bthread chart)})]
+      (is (= :pavlov/invalid-bid-matcher (get-in s [:next-event :type]))))))

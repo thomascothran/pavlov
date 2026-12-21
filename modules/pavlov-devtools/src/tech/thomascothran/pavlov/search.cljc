@@ -162,12 +162,7 @@
   [interner-state registry wrapped]
   (let [saved-bthread-states (:saved-bthread-states wrapped)
         state (:bprogram/state wrapped)
-        bthread->bid (get state :bthread->bid)
-        requests-by-priority (get state :requests-by-priority
-                                  (get state :bthreads-by-priority))
-        branches (selection/prioritized-events requests-by-priority
-                                               bthread->bid
-                                               (get state :blocks {}))]
+        branches (selection/selectable-events state)]
     (mapv (fn [event]
             (restore-bthread-states state saved-bthread-states)
             (let [notified (notification/bthreads-to-notify state event)

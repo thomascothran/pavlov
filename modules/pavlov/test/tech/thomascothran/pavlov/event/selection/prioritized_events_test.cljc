@@ -142,3 +142,12 @@
     (is (= [] (sel/prioritized-events (priority/empty-tiers) {})))
     (is (nil? (sel/prioritized-event (priority/empty-tiers) {})))
     (is (= [] (sel/prioritized-bids (priority/empty-tiers) {})))))
+
+(deftest selectable-events-and-select-event-use-state-seam
+  (let [state {:bthreads-by-priority (priority/tiers 10 #{:high} 0 #{:low :blocker})
+               :bthread->bid {:high {:request #{{:type :a :x 1}} :priority 10}
+                              :low {:request #{{:type :a :x 2}} :priority 0}
+                              :blocker {:block-where {:a {:x 1}}}}
+               :blocks {}}]
+    (is (= [{:type :a :x 2}] (sel/selectable-events state)))
+    (is (= {:type :a :x 2} (sel/select-event state)))))

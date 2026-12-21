@@ -59,26 +59,27 @@
    (let [nav (search/make-navigator bthreads)]
      (node->data nav (search/root nav) nil [] tf))))
 
+(defn- selector-matches?
+  [event-selector event]
+  (if (fn? event-selector)
+    (boolean (event-selector event))
+    (= event-selector (e/type event))))
+
 (defn to
   "Given a navigable, navigate to the path that matches the given
   `event-selector`.
 
-  If the `event-selector` is a function, it will be used as
-  a predicate to find which branch to take.
+  `event-selector` may be:
+  - a predicate function taking an event (use
+    `(tech.thomascothran.pavlov.event.match/where event-type matcher)` to
+    build a validated predicate from a data matcher)
+  - an event type matched by `(= event-selector (e/type event))`
 
-  Otherwise, the `event-selector` is an event type. In this case
-  there may be more than one branch with the same event type.
-  In that case, the first one is returned."
+  When multiple branches match, the first matching branch is returned."
   [navigable event-selector]
   (let [branches (:pavlov/branches navigable)
-        select-branch-fn (if (fn? event-selector)
-                           event-selector
-                           (comp (partial = event-selector)
-                                 e/type))
-        branch
-        (first (filter (comp select-branch-fn
-                             #(get % :pavlov/event))
-                       branches))]
+        branch (first (filter #(selector-matches? event-selector (:pavlov/event %))
+                              branches))]
     (when branch
       (nav branches nil branch))))
 
@@ -87,36 +88,37 @@
 
   Event selectors only need to be specified where there are branches.
 
-  If a there is only one branch to follow, it is followed automatically,
-  even if it is not in the selectors list.
+  If there is only one branch to follow, it is followed automatically,
+  even if it is not in the selectors list; if that single branch also
+  matches the current selector, that selector is consumed.
 
-  If there are multiple options at a branch point, but none of them
-  are in the event-types list, then nil is returned.
+  If there are multiple options at a branch point, and none of them
+  match the current selector, then nil is returned.
 
   Params
   ------
   `navigable`: the product of calling `root` on a group of bthreads
   `event-selectors`: a sequence of either:
     - event types, or
-    - predicate functions that return a truthy given an event if that
-      branch ought to be followed"
+    - predicate functions that return a truthy value given an event if that
+      branch ought to be followed (use
+      `(tech.thomascothran.pavlov.event.match/where event-type matcher)` to
+      build a validated predicate from a data matcher)"
   [navigable event-selectors]
   (loop [nav-position navigable
-         remaining-event-types event-selectors]
-    (let [event-type (first remaining-event-types)
-
-          next-event-type
-          (or (and (= 1 (count (:pavlov/branches nav-position)))
-                   (-> nav-position :pavlov/branches first
-                       :pavlov/event e/type))
-              event-type)
-
-          next-position (to nav-position next-event-type)]
-
-      (if (and nav-position (seq remaining-event-types))
-        (recur
-         next-position
-         (if (= next-event-type event-type)
-           (rest remaining-event-types)
-           remaining-event-types))
-        nav-position))))
+         remaining-selectors event-selectors]
+    (if (and nav-position (seq remaining-selectors))
+      (let [current-selector (first remaining-selectors)
+            branches (:pavlov/branches nav-position)]
+        (if (= 1 (count branches))
+          (let [single-branch (first branches)
+                single-event (:pavlov/event single-branch)
+                next-position (nav branches nil single-branch)]
+            (recur next-position
+                   (if (selector-matches? current-selector single-event)
+                     (rest remaining-selectors)
+                     remaining-selectors)))
+          (let [next-position (to nav-position current-selector)]
+            (recur next-position
+                   (rest remaining-selectors)))))
+      nav-position)))

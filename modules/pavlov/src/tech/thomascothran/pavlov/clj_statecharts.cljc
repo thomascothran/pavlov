@@ -18,7 +18,8 @@
             [tech.thomascothran.pavlov.bid.proto :as bid]
             [tech.thomascothran.pavlov.bprogram.priority :as priority]
             [tech.thomascothran.pavlov.bthread :as b]
-            [tech.thomascothran.pavlov.event :as event]))
+            [tech.thomascothran.pavlov.event :as event]
+            [tech.thomascothran.pavlov.event.match :as match]))
 
 (defn- prepare-chart [node path]
   (when (or (contains? node :after) (contains? node :scheduler))
@@ -93,14 +94,37 @@
         invalid
         (reduce (fn [a b] (if (> b a) b a)) priorities)))))
 
+(defn- combine-where [bids where-fn]
+  (let [wheres (keep where-fn bids)]
+    (when (seq wheres)
+      (if-some [invalid (first (remove map? wheres))]
+        invalid
+        (let [grouped (reduce (fn [acc w]
+                                (reduce (fn [inner [event-type matcher]]
+                                          (update inner event-type (fnil conj []) matcher))
+                                        acc
+                                        w))
+                              {}
+                              wheres)]
+          (when (seq grouped)
+            (reduce-kv (fn [acc event-type matchers]
+                         (assoc acc event-type
+                                (if (some nil? matchers)
+                                  nil
+                                  (match/any-of matchers))))
+                       {}
+                       grouped)))))))
+
 (defn state->bid
   "Derive a Pavlov bid from an original chart definition and runtime state.
 
   Includes bids from the root, active ancestors, and active parallel regions.
-  Unions waits and blocks, observes active :on event types, combines explicit
-  bid priorities by taking the highest active priority (omitting :priority when
-  none is specified), and marks the bid hot when any contribution or active
-  state's ::hot marker is true.
+  Unions waits and blocks, combines :wait-where and :block-where maps per event
+  type using `match/any-of` (flattening nested [:or ...] and deduplicating
+  equal matchers), observes active :on event types unless gated by that node's
+  :wait-where, combines explicit bid priorities by taking the highest active
+  priority (omitting :priority when none is specified), and marks the bid hot
+  when any contribution or active state's ::hot marker is true.
   A missing/nil state bid contributes nothing.
   Multiple nonempty request contributions must be sets; a single contribution
   retains its ordering. Duplicate child bthread names are errors.
@@ -121,16 +145,31 @@
                    :terminal true
                    :state state}}
        :priority ##Inf}
-      (let [bids (mapv (fn [node]
-                         (let [value (::bid node)]
-                           (if (fn? value) (value state) value)))
-                       nodes)
-            waits (into #{} (mapcat (comp keys :on)) nodes)
+      (let [node-bids (mapv (fn [node]
+                              (let [value (::bid node)]
+                                [node (if (fn? value) (value state) value)]))
+                            nodes)
+            bids (mapv second node-bids)
+            waits (reduce (fn [acc [node b]]
+                            (let [ww (bid/wait-where b)
+                                  gated (when (map? ww) (set (keys ww)))
+                                  on-waits (if (seq gated)
+                                             (remove #(contains? gated %) (keys (:on node)))
+                                             (keys (:on node)))]
+                              (-> acc
+                                  (into on-waits)
+                                  (into (bid/wait-on b)))))
+                          #{}
+                          node-bids)
             children (combine-children bids)
-            bid-priority (combine-priorities bids)]
+            bid-priority (combine-priorities bids)
+            wait-where (combine-where bids bid/wait-where)
+            block-where (combine-where bids bid/block-where)]
         (cond-> {:request (combine-requests bids)
-                 :wait-on (into waits (mapcat bid/wait-on) bids)
+                 :wait-on waits
                  :block (into #{} (mapcat bid/block) bids)}
+          (some? wait-where) (assoc :wait-where wait-where)
+          (some? block-where) (assoc :block-where block-where)
           (some? bid-priority) (assoc :priority bid-priority)
           (or (some ::hot nodes) (some bid/hot bids)) (assoc :hot true)
           (seq children) (assoc :bthreads children))))))

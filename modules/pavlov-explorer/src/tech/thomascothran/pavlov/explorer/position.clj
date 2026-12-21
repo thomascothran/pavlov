@@ -1,6 +1,15 @@
 (ns tech.thomascothran.pavlov.explorer.position
   "Where a user is in a program, worked out from the trace in a page address."
-  (:require [tech.thomascothran.pavlov.event :as e]))
+  (:require [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.internal :as match-internal]))
+
+(defn- bthread-wait-entry
+  [bthread-name {:keys [wait-on wait-where request]}]
+  (cond-> {:bthread bthread-name
+           :wait-on (vec (sort-by pr-str wait-on))
+           :request (vec (sort-by pr-str request))}
+    (seq wait-where) (assoc :wait-where wait-where)))
 
 (defn- held-back-requests
   "Partition active requests at `now` that did not appear in `choices` into
@@ -18,8 +27,10 @@
     :event        - the requested event
     :type         - its event type
     :requested-by - sorted vector of bthread names requesting this event
-    :blocked-by   - sorted vector of {:bthread :wait-on :request} for each
-                    bthread currently blocking `:type`
+    :blocked-by   - sorted vector of {:bthread :wait-on :request} (plus
+                    optional :wait-where when non-empty) for each bthread
+                    currently blocking `:event` via `:block` or
+                    `:block-where`
 
   Each `:deferred` entry:
     :event        - the requested event
@@ -28,21 +39,34 @@
     :deferred-by  - {:bthreads [...] :same-bthread-events [...]} naming the
                     higher-priority bthreads and/or same-bthread requests
                     currently ahead of it in `choices`"
-  [now choices]
-  (let [type->blockers
-        (-> (reduce-kv
-             (fn [acc bthread-name {:keys [block wait-on request]}]
-               (let [blocker {:bthread bthread-name
-                              :wait-on (vec (sort-by pr-str wait-on))
-                              :request (vec (sort-by pr-str request))}]
-                 (reduce (fn [m blocked-entry]
-                           (assoc-in m [(e/type blocked-entry) bthread-name] blocker))
-                         acc
-                         block)))
-             {}
-             now)
-            (update-vals (fn [by-name]
-                           (vec (sort-by (comp pr-str :bthread) (vals by-name))))))
+  [now choices event-matcher]
+  (let [matcher-impl (or event-matcher match/default-matcher)
+        {:keys [type->blockers type->where-blockers]}
+        (reduce-kv
+         (fn [acc bthread-name {:keys [block block-where] :as bt}]
+           (let [blocker (bthread-wait-entry bthread-name bt)
+                 acc (reduce (fn [m blocked-entry]
+                               (assoc-in m [:type->blockers (e/type blocked-entry) bthread-name] blocker))
+                             acc
+                             block)]
+             (reduce-kv (fn [m event-type where-matcher]
+                          (update-in m [:type->where-blockers event-type]
+                                     (fnil conj [])
+                                     [bthread-name where-matcher blocker]))
+                        acc
+                        block-where)))
+         {:type->blockers {} :type->where-blockers {}}
+         now)
+        blockers-for
+        (fn [event t]
+          (let [by-name (reduce (fn [acc [bthread-name where-matcher blocker]]
+                                  (if (match-internal/safe-matches? matcher-impl where-matcher event bthread-name t)
+                                    (assoc acc bthread-name blocker)
+                                    acc))
+                                (get type->blockers t {})
+                                (get type->where-blockers t))]
+            (when (seq by-name)
+              (vec (sort-by (comp pr-str :bthread) (vals by-name))))))
         event->requesters
         (reduce-kv
          (fn [acc bthread-name {:keys [request]}]
@@ -61,14 +85,15 @@
          (fn [acc event requesters]
            (if (contains? chosen-events event)
              acc
-             (let [t (e/type event)]
+             (let [t (e/type event)
+                   blockers (blockers-for event t)]
                (cond
-                 (contains? type->blockers t)
+                 (seq blockers)
                  (update acc :blocked conj
                          {:event event
                           :type t
                           :requested-by (vec (sort-by pr-str requesters))
-                          :blocked-by (get type->blockers t)})
+                          :blocked-by blockers})
 
                  normal-selection?
                  (let [prio-of (fn [bt] (or (get-in now [bt :priority]) 0))
@@ -103,16 +128,15 @@
   "Active bthreads at `now` whose current bid is hot (`:hot true`).
 
   Returns a vector sorted by printed bthread name, each:
-    :bthread - bthread name
-    :wait-on - sorted vector of event types it is waiting for
-    :request - sorted vector of events it is requesting"
+    :bthread    - bthread name
+    :wait-on    - sorted vector of event types it is waiting for
+    :wait-where - optional map of {event-type matcher}, when non-empty
+    :request    - sorted vector of events it is requesting"
   [now]
   (->> now
-       (keep (fn [[bthread-name {:keys [hot? wait-on request]}]]
+       (keep (fn [[bthread-name {:keys [hot?] :as bt}]]
                (when hot?
-                 {:bthread bthread-name
-                  :wait-on (vec (sort-by pr-str wait-on))
-                  :request (vec (sort-by pr-str request))})))
+                 (bthread-wait-entry bthread-name bt))))
        (sort-by (comp pr-str :bthread))
        vec))
 
@@ -201,7 +225,7 @@
     :deferred - unblocked requested events deferred by selection priority, each
                 {:event :type :requested-by :deferred-by}
     :promises - active bthreads holding a hot bid (`:hot true`), each
-                {:bthread :wait-on :request}
+                {:bthread :wait-on :request} (plus optional :wait-where)
     :stale?   - true when the address named a step the program cannot take
     :bthreads - bthread name -> what it is doing at the current node
     :changed  - names of bthreads the last event changed
@@ -222,7 +246,7 @@
         before (some->> last-edge :from (get nodes))
         {:keys [blocked deferred]} (if (:terminal? last-edge)
                                      {:blocked [] :deferred []}
-                                     (held-back-requests now choices))
+                                     (held-back-requests now choices (:event-matcher program)))
         position {:steps steps
                   :trace (mapv (comp :fingerprint :edge) steps)
                   :node node

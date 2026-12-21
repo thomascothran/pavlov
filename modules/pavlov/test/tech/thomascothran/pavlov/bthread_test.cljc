@@ -4,6 +4,8 @@
                :cljs [cljs.test :refer-macros [deftest is testing]])
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.bthread.defaults]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.proto :as match-proto]
             [tech.thomascothran.pavlov.event.proto :as event-proto]))
 
 (deftest test-serde-on-maps
@@ -211,7 +213,7 @@
     (let [error-event (scenario-error-event invalid-result)]
       (is (= :pavlov/unhandled-step-fn-error (:type error-event)))
       (is (:invariant-violated error-event))
-      (is (:terminal error-event)))))
+      (is (not (:terminal error-event))))))
 
 (deftest test-repeat
   (let [bthread (b/repeat {:request #{:test}})
@@ -309,8 +311,7 @@
 
 (deftest test-step-function-error-output
   (testing "When a bthread step function throws an error
-    Should emit a terminal event with an error
-    And that event should be terminal"
+    Should emit a non-terminal invariant-violating error event"
     (let [divide-by-0-step-fn (fn [& _] (/ 1 0))
 
           event {:type :some-event}
@@ -321,7 +322,8 @@
           requests (get bid :request)
           error-event (first requests)]
       (is (= 1 (count requests)))
-      (is (get error-event :terminal))
+      (is (not (get error-event :terminal)))
+      (is (true? (get error-event :invariant-violated)))
       (is (get error-event :error)))))
 
 (deftest test-on
@@ -408,7 +410,12 @@
                               {:wait-on event-set}))
                  (mapv (fn [event-type] {:type event-type}) event-set))
            results))
-    (is (nil? last-bid))))
+    (is (nil? last-bid)))
+  (testing "requires a set of event types"
+    (is (thrown? #?(:clj AssertionError :squint js/Error :cljs js/Error)
+                 (b/after-all {:wait-on #{:a}} identity)))
+    (is (thrown? #?(:clj AssertionError :squint js/Error :cljs js/Error)
+                 (b/after-all [:a :b] identity)))))
 
 (deftest test-request-each
   (testing "requests the remaining events until each has been selected, then emits a final bid"
@@ -571,3 +578,294 @@
       (is (:request bid3))
       (is (= #{:x} (:wait-on bid3)))
       (is (nil? bid4)))))
+
+(deftest scenario-until-where-and-live-where-bids
+  (testing "live-bid? recognizes :wait-where and :block-where so :until/:until-where attach"
+    (let [bt (b/scenario [{:wait-where {:payment/authorized {:order-id 42}}}
+                          {:block-where {:order/ship {:order-id 42}}
+                           :wait-where {:order/approved {:order-id 42}}}
+                          {:request #{{:type :order/fulfilled :order-id 42}}}]
+                         {:until #{:system/shutdown}
+                          :until-where {:order/cancelled {:order-id 42}}})
+          b1 (b/notify! bt nil)
+          b2 (b/notify! bt {:type :payment/authorized :order-id 42})
+          b3 (b/notify! bt {:type :order/cancelled :order-id 42})]
+      (is (= #{:system/shutdown} (:wait-on b1)))
+      (is (= {:payment/authorized {:order-id 42}
+              :order/cancelled {:order-id 42}}
+             (:wait-where b1)))
+      (is (= #{:system/shutdown} (:wait-on b2)))
+      (is (= {:order/ship {:order-id 42}} (:block-where b2)))
+      (is (= {:order/approved {:order-id 42}
+              :order/cancelled {:order-id 42}}
+             (:wait-where b2)))
+      (is (nil? b3))))
+
+  (testing "same event type in step :wait-where and :until-where merges with [:or ...] and advances on non-cancelling match"
+    (let [bt (b/scenario [{:wait-where {:order/event {:kind :progress}}}
+                          {:request #{:step-2}}]
+                         {:until-where {:order/event {:kind :cancelled}}})
+          b1 (b/notify! bt nil)
+          b2 (b/notify! bt {:type :order/event :kind :progress})
+          b3 (b/notify! bt {:type :order/event :kind :cancelled})]
+      (is (= {:order/event [:or {:kind :progress} {:kind :cancelled}]}
+             (:wait-where b1)))
+      (is (= #{:step-2} (:request b2)))
+      (is (= {:order/event {:kind :cancelled}} (:wait-where b2)))
+      (is (nil? b3))))
+
+  (testing "equal matchers in step :wait-where and :until-where do not duplicate into [:or ...]"
+    (let [bt (b/scenario [{:wait-where {:order/cancelled {:order-id 42}}}
+                          {:request #{:unreachable}}]
+                         {:until-where {:order/cancelled {:order-id 42}}})
+          b1 (b/notify! bt nil)]
+      (is (= {:order/cancelled {:order-id 42}} (:wait-where b1)))))
+
+  (testing "flattens and deduplicates nested [:or ...] chains when merging :until-where"
+    (let [bt (b/scenario [{:wait-where {:order/event [:or [:or {:kind :a} {:kind :b}] {:kind :c}]}}
+                          {:request #{:done}}]
+                         {:until-where {:order/event [:or {:kind :b} {:kind :cancelled}]}})
+          b1 (b/notify! bt nil)]
+      (is (= {:order/event [:or {:kind :a} {:kind :b} {:kind :c} {:kind :cancelled}]}
+             (:wait-where b1)))))
+
+  (testing "defers :until-where validation to bprogram bid collection"
+    (let [bt-op (b/scenario [{:request #{:a}}]
+                            {:until-where {:order/cancelled [:deferred/custom-op 1]}})
+          bt-fn (b/scenario [{:request #{:a}}]
+                            {:until-where {:order/cancelled (fn [_] true)}})
+          bt-non-map (b/scenario [{:request #{:a}}]
+                                 {:until-where #{:order/cancelled}})]
+      (is (= {:order/cancelled [:deferred/custom-op 1]}
+             (:wait-where (b/notify! bt-op nil))))
+      (is (fn? (get-in (b/notify! bt-fn nil) [:wait-where :order/cancelled])))
+      (is (= #{:order/cancelled}
+             (:wait-where (b/notify! bt-non-map nil))))))
+
+  (testing "supports isolated :event-matcher in config for :until-where"
+    (let [status-matcher (reify match-proto/EventMatcher
+                           (matches? [_ m event]
+                             (if (string? m)
+                               (= m (:status event))
+                               (match/matches? m event)))
+                           (matcher-problem [_ m]
+                             (when-not (string? m)
+                               (match/matcher-problem m))))
+          bt (b/scenario [{:request #{:step-1}}
+                          {:request #{:step-2}}]
+                         {:until-where {:loan/reviewed "rejected"}
+                          :event-matcher status-matcher})
+          b1 (b/notify! bt nil)
+          b2 (b/notify! bt {:type :loan/reviewed :status "pending"})
+          b3 (b/notify! bt {:type :loan/reviewed :status "rejected"})]
+      (is (= {:loan/reviewed "rejected"} (:wait-where b1)))
+      (is (= #{:step-2} (:request b2)))
+      (is (nil? b3)))))
+
+(deftest after-all-where-test
+  (testing "vector of [event-type matcher] clauses and same-type scatter-gather delivers positionally"
+    (let [bt (b/after-all-where
+              [[:warehouse/open {}]
+               [:http/response {:request-id "r1"}]
+               [:http/response {:request-id "r2"}]]
+              (fn [[open r1 r2]]
+                {:request #{{:type :order/ready
+                             :open open
+                             :r1 r1
+                             :r2 r2}}}))
+          b0 (b/notify! bt nil)
+          ;; Unrelated non-matching event does not satisfy any slot
+          b1 (b/notify! bt {:type :http/response :request-id "r99"})
+          ;; Out-of-order arrivals: r2, then r1, then :warehouse/open
+          e-r2 {:type :http/response :request-id "r2" :body :second}
+          e-r1 {:type :http/response :request-id "r1" :body :first}
+          e-open {:type :warehouse/open :site :east}
+          b2 (b/notify! bt e-r2)
+          b3 (b/notify! bt e-r1)
+          b4 (b/notify! bt e-open)
+          b5 (b/notify! bt {:type :order/ready})]
+      (is (= {:wait-where {:warehouse/open {}
+                           :http/response [:or {:request-id "r1"} {:request-id "r2"}]}}
+             b0))
+      (is (= b0 b1))
+      (is (= {:wait-where {:warehouse/open {}
+                           :http/response {:request-id "r1"}}}
+             b2))
+      (is (= {:wait-where {:warehouse/open {}}}
+             b3))
+      (is (= {:request #{{:type :order/ready
+                          :open e-open
+                          :r1 e-r1
+                          :r2 e-r2}}}
+             b4))
+      (is (nil? b5))))
+
+  (testing "list and lazy seq inputs deliver matched events positionally"
+    (let [clauses (map identity (list [:deal/approved {:role :legal}]
+                                      [:deal/approved {:role :finance}]))
+          bt (b/after-all-where clauses (fn [events] {:request #{{:type :deal/closed :events events}}}))
+          e-fin {:type :deal/approved :role :finance :by "alice"}
+          e-leg {:type :deal/approved :role :legal :by "bob"}]
+      (is (= {:wait-where {:deal/approved [:or {:role :legal} {:role :finance}]}}
+             (b/notify! bt nil)))
+      (is (= {:wait-where {:deal/approved {:role :legal}}}
+             (b/notify! bt e-fin)))
+      (is (= {:request #{{:type :deal/closed :events [e-leg e-fin]}}}
+             (b/notify! bt e-leg)))
+      (is (nil? (b/notify! bt :after)))))
+
+  (testing "set input delivers matched events in arrival order"
+    (let [bt (b/after-all-where
+              #{[:warehouse/open {}]
+                [:payment/authorized {:order-id 42}]
+                [:packing/completed {:order-id 42}]}
+              (fn [events] {:request #{{:type :order/ready :events events}}}))
+          e1 {:type :packing/completed :order-id 42}
+          e2 {:type :warehouse/open}
+          e3 {:type :payment/authorized :order-id 42}]
+      (is (= {:wait-where {:warehouse/open {}
+                           :payment/authorized {:order-id 42}
+                           :packing/completed {:order-id 42}}}
+             (b/notify! bt nil)))
+      (is (= {:wait-where {:warehouse/open {}
+                           :payment/authorized {:order-id 42}}}
+             (b/notify! bt e1)))
+      (is (= {:wait-where {:payment/authorized {:order-id 42}}}
+             (b/notify! bt e2)))
+      (is (= {:request #{{:type :order/ready :events [e1 e2 e3]}}}
+             (b/notify! bt e3)))
+      (is (nil? (b/notify! bt :after)))))
+
+  (testing "duplicate identical slots require two distinct events (single-slot consumption)"
+    (let [bt (b/after-all-where
+              [[:ack {:ok true}] [:ack {:ok true}]]
+              (fn [[a1 a2]] {:request #{{:type :quorum/met :acks [a1 a2]}}}))
+          e1 {:type :ack :ok true :node 1}
+          e2 {:type :ack :ok true :node 2}]
+      (is (= {:wait-where {:ack {:ok true}}}
+             (b/notify! bt nil)))
+      (is (= {:wait-where {:ack {:ok true}}}
+             (b/notify! bt e1)))
+      (is (= {:request #{{:type :quorum/met :acks [e1 e2]}}}
+             (b/notify! bt e2)))
+      (is (nil? (b/notify! bt :after)))))
+
+  (testing "overlapping general and specific slots consume at most one slot per event"
+    (let [bt (b/after-all-where
+              [[:ev {}] [:ev {:id 2}]]
+              (fn [events] {:request #{{:type :done :events events}}}))
+          e1 {:type :ev :id 2 :seq 1}
+          e2 {:type :ev :id 2 :seq 2}]
+      (is (= {:wait-where {:ev [:or {} {:id 2}]}}
+             (b/notify! bt nil)))
+      ;; First event matches slot 0 ([:ev {}]) only, leaving slot 1 pending
+      (is (= {:wait-where {:ev {:id 2}}}
+             (b/notify! bt e1)))
+      ;; Non-matching event does not satisfy remaining slot 1
+      (is (= {:wait-where {:ev {:id 2}}}
+             (b/notify! bt {:type :ev :id 1})))
+      (is (= {:request #{{:type :done :events [e1 e2]}}}
+             (b/notify! bt e2))))
+
+    (let [bt (b/after-all-where
+              [[:ev {:id 2}] [:ev {}]]
+              (fn [events] {:request #{{:type :done :events events}}}))
+          e1 {:type :ev :id 1}
+          e2 {:type :ev :id 2}]
+      (is (= {:wait-where {:ev [:or {:id 2} {}]}}
+             (b/notify! bt nil)))
+      ;; e1 skips slot 0 and satisfies slot 1 ([:ev {}])
+      (is (= {:wait-where {:ev {:id 2}}}
+             (b/notify! bt e1)))
+      ;; e2 satisfies slot 0; positional delivery puts e2 first, e1 second
+      (is (= {:request #{{:type :done :events [e2 e1]}}}
+             (b/notify! bt e2)))))
+
+  (testing "respects polymorphic match/matches? extension for nil"
+    (defmethod match/matches? nil [_ _] true)
+    (try
+      (let [bt (b/after-all-where
+                [[:ev nil] [:ev {:id 2}]]
+                (fn [events] {:request #{{:type :done :events events}}}))
+            e1 :ev
+            e2 {:type :ev :id 2}]
+        (is (= {:wait-where {:ev [:or nil {:id 2}]}}
+               (b/notify! bt nil)))
+        (is (= {:wait-where {:ev {:id 2}}}
+               (b/notify! bt e1)))
+        (is (= {:request #{{:type :done :events [e1 e2]}}}
+               (b/notify! bt e2))))
+      (finally
+        (remove-method match/matches? nil))))
+
+  #?(:squint nil
+     :default
+     (testing "accepts vector event types inside [event-type matcher] clauses"
+       (let [bt (b/after-all-where
+                 [[[:x :wins] {:score 10}]]
+                 (fn [[ev]] {:request #{{:type :celebrate :ev ev}}}))
+             ev-miss {:type [:x :wins] :score 5}
+             ev-hit {:type [:x :wins] :score 10}]
+         (is (= {:wait-where {[:x :wins] {:score 10}}}
+                (b/notify! bt nil)))
+         (is (= {:wait-where {[:x :wins] {:score 10}}}
+                (b/notify! bt ev-miss)))
+         (is (= {:request #{{:type :celebrate :ev ev-hit}}}
+                (b/notify! bt ev-hit)))
+         (is (nil? (b/notify! bt :after))))))
+
+  (testing "canonically flattens nested [:or ...] across remaining same-type slots"
+    (let [bt (b/after-all-where
+              [[:ev [:or {:a 1} {:b 2}]]
+               [:ev [:or {:b 2} {:c 3}]]]
+              identity)]
+      (is (= {:wait-where {:ev [:or {:a 1} {:b 2} {:c 3}]}}
+             (b/notify! bt nil)))))
+
+  (testing "supports isolated :event-matcher via optional opts map"
+    (let [status-matcher (reify match-proto/EventMatcher
+                           (matches? [_ m event]
+                             (if (string? m)
+                               (= m (:status event))
+                               (match/matches? m event)))
+                           (matcher-problem [_ m]
+                             (when-not (string? m)
+                               (match/matcher-problem m))))
+          bt (b/after-all-where
+              [[:loan/reviewed "approved"]]
+              (fn [[ev]] {:request #{{:type :loan/funded :review ev}}})
+              {:event-matcher status-matcher})
+          e-miss {:type :loan/reviewed :status "pending"}
+          e-hit {:type :loan/reviewed :status "approved"}]
+      (is (= {:wait-where {:loan/reviewed "approved"}}
+             (b/notify! bt nil)))
+      (is (= {:wait-where {:loan/reviewed "approved"}}
+             (b/notify! bt e-miss)))
+      (is (= {:request #{{:type :loan/funded :review e-hit}}}
+             (b/notify! bt e-hit)))))
+
+  (testing "defers matcher/event-type validation to bprogram while validating clause envelope"
+    (let [bt-op (b/after-all-where [[:ev [:deferred/custom-op 1]]] identity)
+          bt-bad-not (b/after-all-where [[:ev {:a 1}] [:ev [:not]]] identity)]
+      (is (= {:wait-where {:ev [:deferred/custom-op 1]}}
+             (b/notify! bt-op nil)))
+      (is (= {:wait-where {:ev [:or {:a 1} [:not]]}}
+             (b/notify! bt-bad-not nil))))
+
+    (doseq [bad-clauses [{:wait-where {:a {:x 1}}}
+                         {}
+                         []
+                         '()
+                         #{}
+                         :ev
+                         nil
+                         [:ev]
+                         ['(:a {:x 1})]
+                         [[:a]]
+                         [[:a {:x 1} :extra]]
+                         [{:type :a}]
+                         [nil]
+                         [(fn [_] true)]]]
+      (is (thrown? #?(:clj clojure.lang.ExceptionInfo :squint js/Error :cljs ExceptionInfo)
+                   (b/after-all-where bad-clauses identity))
+          (str "Expected ex-info for clauses: " (pr-str bad-clauses))))))

@@ -1,7 +1,7 @@
 (ns tech.thomascothran.pavlov.bid.proto
-  "Protocol for Bid representations used in Pavlov.
+  "Protocols for Bid representations used in Pavlov.
 
-  Maps are implemented by default in `tech.thomascothran.pavlov.bid.default`
+  Maps are implemented by default in `tech.thomascothran.pavlov.bid.defaults`.
 
   Do not assume that the bid is a map.")
 
@@ -12,3 +12,8 @@
   (bthreads [this])
   (hot [this])
   (priority [this]))
+
+(defprotocol ConditionalBid
+  "Optional extension protocol for bids declaring data-driven event matchers."
+  (wait-where [this])
+  (block-where [this]))

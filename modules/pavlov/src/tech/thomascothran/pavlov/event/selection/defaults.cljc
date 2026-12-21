@@ -3,17 +3,14 @@
             [tech.thomascothran.pavlov.event.selection.proto :as proto]))
 
 (defn make-default-selector
-  "Create the default `EventSelector` backed by `selection/prioritized-event`."
+  "Create the default `EventSelector` backed by `selection/select-event`."
   []
   (reify proto/EventSelector
     (select-event [_ state]
-      (selection/prioritized-event
-       (get state :requests-by-priority (get state :bthreads-by-priority))
-       (get state :bthread->bid)
-       (get state :blocks {})))))
+      (selection/select-event state))))
 
 (def default-selector
-  "Default `EventSelector` delegating to `selection/prioritized-event`."
+  "Default `EventSelector` delegating to `selection/select-event`."
   (make-default-selector))
 
 (defn select-event

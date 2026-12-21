@@ -2,6 +2,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tech.thomascothran.pavlov.bthread :as b]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.proto :as match-proto]
             [tech.thomascothran.pavlov.explorer :as explorer]
             [tech.thomascothran.pavlov.explorer.demo :as demo]
             [tech.thomascothran.pavlov.explorer.page :as page]
@@ -906,3 +908,126 @@
     (testing "default 0 on rule and default ##Inf on safety are omitted"
       (is (str/includes? body ":normal</div><div class=\"bt-sum\">requesting 1</div>"))
       (is (str/includes? body ":guard</div><div class=\"bt-sum\">waiting for 1</div>")))))
+
+(deftest bthread-drawer-shows-wait-where-and-block-where
+  (let [catalogue
+        [{:id :where-demo
+          :name "Where demo"
+          :description "Event matchers test"
+          :make-config
+          (fn []
+            {:bthreads
+             {:sender (b/bids [{:request #{{:type :account/withdraw :account-id "acct-42"}
+                                           {:type :account/withdraw :account-id "acct-99"}}}])
+              :fraud-hold {:block-where {:account/withdraw {:account-id "acct-42"}}
+                           :wait-where {:fraud/cleared {:account-id "acct-42"}}}}})}]
+        built (program/build (first catalogue))
+        root-bt (get-in built [:nodes (:root built) :fraud-hold])
+        handler (make-handler catalogue)
+        {:keys [status body]} (GET handler "/p/where-demo" "bthreads=1")]
+    (is (= 200 status))
+    (is (= {:fraud/cleared {:account-id "acct-42"}} (:wait-where root-bt)))
+    (is (= {:account/withdraw {:account-id "acct-42"}} (:block-where root-bt)))
+    (is (not (str/includes? body ":fraud-hold</div><div class=\"bt-sum\"><span class=\"pill done\">finished</span>")))
+    (is (str/includes? body "waiting where 1"))
+    (is (str/includes? body "blocking where 1"))
+    (is (str/includes? body "Waiting where"))
+    (is (str/includes? body "Blocking where"))
+    (is (str/includes? body ":account/withdraw {:account-id \"acct-42\"}"))))
+
+(deftest held-back-and-promises-support-where-matchers
+  (testing "block-where classifies only matching requests as blocked, not deferred, and threads wait-where"
+    (let [catalogue
+          [{:id :where-held-back
+            :name "Where held back"
+            :description ""
+            :make-config
+            (fn []
+              {:bthreads
+               {:sender (b/bids [{:request #{{:type :account/withdraw :account-id "acct-42"}
+                                             {:type :account/withdraw :account-id "acct-99"}}}])
+                :fraud-hold {:block-where {:account/withdraw {:account-id "acct-42"}}
+                             :wait-where {:fraud/cleared {:account-id "acct-42"}}
+                             :hot true}}})}]
+          built (program/build (first catalogue))
+          pos (at built [])
+          handler (make-handler catalogue)
+          {:keys [status body]} (GET handler "/p/where-held-back")]
+      (is (= 200 status))
+      (is (= ["acct-99"] (map (comp :account-id :event) (:choices pos))))
+      (is (empty? (:deferred pos))
+          "conditionally blocked request must not be misclassified as deferred by priority")
+      (is (= [{:event {:type :account/withdraw :account-id "acct-42"}
+               :type :account/withdraw
+               :requested-by [:sender]
+               :blocked-by [{:bthread :fraud-hold
+                             :wait-on []
+                             :wait-where {:fraud/cleared {:account-id "acct-42"}}
+                             :request []}]}]
+             (:blocked pos)))
+      (is (= [{:bthread :fraud-hold
+               :wait-on []
+               :wait-where {:fraud/cleared {:account-id "acct-42"}}
+               :request []}]
+             (:promises pos)))
+      (is (str/includes? body "What is being held back · 1"))
+      (is (str/includes? body "blocked by 1"))
+      (is (str/includes? body "Open promises · 1"))
+      (is (str/includes? body "waiting where "))
+      (is (not (str/includes? body "waiting for nothing")))
+      (is (str/includes? body ":fraud/cleared {:account-id \"acct-42\"}"))))
+
+  (testing "a bthread blocking the same event via both :block and :block-where appears once"
+    (let [built (program/build
+                 {:id :both-blocks
+                  :name "Both blocks"
+                  :description ""
+                  :make-config
+                  (fn []
+                    {:bthreads
+                     {:sender (b/bids [{:request #{{:type :account/withdraw :account-id "acct-42"}}}])
+                      :both {:block #{:account/withdraw}
+                             :block-where {:account/withdraw {:account-id "acct-42"}}
+                             :wait-on #{:reset}
+                             :wait-where {:cleared {:account-id "acct-42"}}}}})})
+          pos (at built [])]
+      (is (= [{:bthread :both
+               :wait-on [:reset]
+               :wait-where {:cleared {:account-id "acct-42"}}
+               :request []}]
+             (:blocked-by (first (:blocked pos)))))))
+
+  (testing "custom :event-matcher in config flows through program/build and position/locate"
+    (let [string-tag-matcher
+          (reify match-proto/EventMatcher
+            (matches? [_ m event]
+              (if (string? m)
+                (= m (:tag event))
+                (match-proto/matches? match/default-matcher m event)))
+            (matcher-problem [_ m]
+              (if (string? m)
+                nil
+                (match-proto/matcher-problem match/default-matcher m))))
+          built (program/build
+                 {:id :custom-matcher
+                  :name "Custom matcher"
+                  :description ""
+                  :make-config
+                  (fn []
+                    {:event-matcher string-tag-matcher
+                     :bthreads
+                     {:sender (b/bids [{:request #{{:type :job/run :tag "blocked"}
+                                                   {:type :job/run :tag "ok"}}}])
+                      :gate {:block-where {:job/run "blocked"}
+                             :wait-where {:gate/open "now"}}}})})
+          pos (at built [])]
+      (is (= ["ok"] (map (comp :tag :event) (:choices pos))))
+      (is (empty? (:deferred pos)))
+      (is (= [{:event {:type :job/run :tag "blocked"}
+               :type :job/run
+               :requested-by [:sender]
+               :blocked-by [{:bthread :gate
+                             :wait-on []
+                             :wait-where {:gate/open "now"}
+                             :request []}]}]
+             (:blocked pos))))))

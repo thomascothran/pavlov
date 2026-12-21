@@ -24,7 +24,7 @@ Hot-state liveness says that once the model enters certain states, progress is r
 
 ### Possibility checks
 
-Use `:possible` when you want to prove that an event is reachable on at least one path.
+Use `:possible` (set of event types) to prove an event type is reachable on at least one path, and `:possible-where` (vector, sequence, or set of `[event-type matcher]` clauses) to prove payload-specific events are reachable (unmatched clauses are reported under `:impossible-where` when the graph is not truncated).
 
 ### Deadlocks
 
@@ -45,6 +45,10 @@ A livelock means the model cycles forever without reaching a terminal event. Liv
 ## Model-first workflow
 
 See ./references/workflow.md
+
+## Event matchers in model checking
+
+Bids using `:wait-where` and `:block-where` (via `bid.proto/ConditionalBid`) carry pure-EDN matchers (`tech.thomascothran.pavlov.event.match`), exposed in `graph/->lts` nodes under `:bthread->bid` so `graph/->lts` deduplicates convergent states automatically with no anonymous-closure explosion. Malformed matchers or unregistered operators emit `:pavlov/invalid-bid-matcher` events (`:bthread`, `:invariant-violated true`, `##Inf` priority, non-terminal), which `check/check` reports automatically as safety violations. Pass `:event-matcher` (implementing `tech.thomascothran.pavlov.event.match.proto/EventMatcher`) to `check/check` or `graph/->lts` when using custom non-global matchers, and use `[event-type matcher]` clauses in `:possible-where`, or `(match/where event-type matcher)` predicates in `nav/to`, `nav/follow`, and `pavlov.test/scenario`.
 
 ## Default scenario branching
 

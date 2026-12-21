@@ -129,11 +129,7 @@
 
     :else
     (let [name->bthread (:name->bthread bp-state)
-          events (selection/prioritized-events (get bp-state :requests-by-priority
-                                                    (:bthreads-by-priority bp-state))
-                                               (:bthread->bid bp-state)
-                                               ;; Keys are the blocked event types
-                                               (:blocks bp-state))]
+          events (selection/selectable-events bp-state)]
       (restore-bthread-states! name->bthread saved)
       (loop [events (seq events)
              dirty nil
@@ -196,14 +192,16 @@
     (->lts bthreads {:max-nodes 100})
     ;; => {:root root-id :nodes {...} :edges [...] :truncated true}"
   ([bthreads] (->lts bthreads {:max-nodes 100}))
-  ([bthreads {:keys [max-nodes] :as _opts}]
+  ([bthreads {:keys [max-nodes event-matcher] :as _opts}]
    ;; Breadth-first search that deduplicates states when they are discovered.
    ;; Node ids are dense and assigned in discovery order. A node's payload is
    ;; rewritten each time the node is reached, so the last path to reach it
    ;; wins (states that differ only in `:bthreads` share a node).
    (let [bthreads (bthread-map/coerce "graph/->lts" bthreads)
          registry (spawn/make-registry)
-         root-state (state/init bthreads)
+         root-state (state/init bthreads
+                                (when (some? event-matcher)
+                                  {:event-matcher event-matcher}))
          root-state (spawn/mark root-state
                                 (spawn/init-error! registry bthreads root-state))
          root-saved (save-bthread-states (:name->bthread root-state))

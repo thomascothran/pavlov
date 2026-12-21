@@ -5,7 +5,7 @@
             [tech.thomascothran.pavlov.bid :as bid]
             [tech.thomascothran.pavlov.bid.proto :as proto]))
 
-(defrecord CustomBid [req waits blk children hot? prio]
+(defrecord LegacyBid [req waits blk children hot? prio]
   proto/Bid
   (request [_] req)
   (wait-on [_] waits)
@@ -14,9 +14,32 @@
   (hot [_] hot?)
   (priority [_] prio))
 
+(defrecord LegacyFieldBid [req wait-where block-where]
+  proto/Bid
+  (request [_] req)
+  (wait-on [_] #{})
+  (block [_] #{})
+  (bthreads [_] nil)
+  (hot [_] nil)
+  (priority [_] nil))
+
+(defrecord CustomBid [req waits blk wait-w block-w children hot? prio]
+  proto/Bid
+  (request [_] req)
+  (wait-on [_] waits)
+  (block [_] blk)
+  (bthreads [_] children)
+  (hot [_] hot?)
+  (priority [_] prio)
+  proto/ConditionalBid
+  (wait-where [_] wait-w)
+  (block-where [_] block-w))
+
 (deftest bid->map-handles-nil
   (is (nil? (bid/->map nil)))
-  (is (nil? (bid/->map nil {:priority 5}))))
+  (is (nil? (bid/->map nil {:priority 5})))
+  (is (nil? (proto/wait-where nil)))
+  (is (nil? (proto/block-where nil))))
 
 (deftest bid->map-normalizes-plain-maps
   (testing "minimal map includes canonical keys and omits nil optional keys"
@@ -25,6 +48,8 @@
               :wait-on #{}
               :block #{}}
              m))
+      (is (not (contains? m :wait-where)))
+      (is (not (contains? m :block-where)))
       (is (not (contains? m :bthreads)))
       (is (not (contains? m :hot)))
       (is (not (contains? m :priority)))))
@@ -117,9 +142,86 @@
       (is (not (contains? cleared :priority)))
       (is (not (contains? cleared :hot))))))
 
+(deftest legacy-5-1-bid-defrecord-without-conditional-bid
+  (testing "defrecord implementing only proto/Bid returns nil for ConditionalBid methods"
+    (let [legacy (->LegacyBid #{:a} #{:w} #{:blk} {:c {:request #{:c}}} true 5)
+          m (bid/->map legacy)]
+      (is (nil? (proto/wait-where legacy)))
+      (is (nil? (proto/block-where legacy)))
+      (is (= {:request #{:a}
+              :wait-on #{:w}
+              :block #{:blk}
+              :bthreads {:c {:request #{:c}}}
+              :hot true
+              :priority 5}
+             m))
+      (is (not (contains? m :wait-where)))
+      (is (not (contains? m :block-where)))
+      (is (= {:request #{:a}
+              :wait-on #{:w :extra}
+              :block #{:blk}
+              :bthreads {:c {:request #{:c}}}
+              :hot true
+              :priority 5}
+             (bid/update legacy :wait-on conj :extra)))
+      (is (= {:request #{:a}
+              :wait-on #{:w}
+              :block #{:blk}
+              :wait-where {:ev {:id 1}}
+              :bthreads {:c {:request #{:c}}}
+              :hot true
+              :priority 5}
+             (bid/update legacy :wait-where (constantly {:ev {:id 1}}))))))
+
+  (testing "defrecord implementing only proto/Bid does not leak fields named wait-where/block-where"
+    (let [legacy-fields (->LegacyFieldBid #{:a} {:w {:id 1}} {:b {:id 2}})
+          m (bid/->map legacy-fields)]
+      (is (nil? (proto/wait-where legacy-fields)))
+      (is (nil? (proto/block-where legacy-fields)))
+      (is (= {:request #{:a}
+              :wait-on #{}
+              :block #{}}
+             m))
+      (is (not (contains? m :wait-where)))
+      (is (not (contains? m :block-where))))))
+
+(deftest legacy-5-1-bid-reify-without-conditional-bid
+  (let [legacy-reify (reify proto/Bid
+                       (request [_] #{:r})
+                       (wait-on [_] #{:w})
+                       (block [_] #{:blk})
+                       (bthreads [_] {:child {:request #{:c}}})
+                       (hot [_] true)
+                       (priority [_] 3))
+        m (bid/->map legacy-reify)]
+    (is (nil? (proto/wait-where legacy-reify)))
+    (is (nil? (proto/block-where legacy-reify)))
+    (is (= {:request #{:r}
+            :wait-on #{:w}
+            :block #{:blk}
+            :bthreads {:child {:request #{:c}}}
+            :hot true
+            :priority 3}
+           m))
+    (is (not (contains? m :wait-where)))
+    (is (not (contains? m :block-where)))
+    (is (= {:request #{:r}
+            :wait-on #{:w :more}
+            :block #{:blk}
+            :bthreads {:child {:request #{:c}}}
+            :hot true
+            :priority 3}
+           (bid/update legacy-reify :wait-on conj :more)))))
+
 (deftest bid->map-normalizes-defrecord-bids
-  (let [minimal (->CustomBid #{:a} #{:w} #{:blk} nil nil nil)
-        full (->CustomBid #{:a} #{:w} #{:blk} {:c {:request #{:c}}} true 7)]
+  (let [minimal (->CustomBid #{:a} #{:w} #{:blk} nil nil nil nil nil)
+        full (->CustomBid #{:a} #{:w} #{:blk}
+                          {:ev {:id 1}} {:blk-ev [:> :n 10]}
+                          {:c {:request #{:c}}} true 7)]
+    (is (nil? (proto/wait-where minimal)))
+    (is (nil? (proto/block-where minimal)))
+    (is (= {:ev {:id 1}} (proto/wait-where full)))
+    (is (= {:blk-ev [:> :n 10]} (proto/block-where full)))
     (is (= {:request #{:a}
             :wait-on #{:w}
             :block #{:blk}}
@@ -132,10 +234,16 @@
     (is (= {:request #{:a}
             :wait-on #{:w}
             :block #{:blk}
+            :wait-where {:ev {:id 1}}
+            :block-where {:blk-ev [:> :n 10]}
             :bthreads {:c {:request #{:c}}}
             :hot true
             :priority 7}
            (bid/->map full)))
+    (is (= {:ev {:id 1} :ev2 {:id 2}}
+           (:wait-where (bid/update full :wait-where assoc :ev2 {:id 2}))))
+    (is (= {:blk-ev [:> :n 10] :blk2 {:x 1}}
+           (:block-where (bid/update full :block-where assoc :blk2 {:x 1}))))
     #?(:squint nil
        :default (is (not (record? (bid/->map full)))))))
 
@@ -147,21 +255,27 @@
                   (bthreads [_] nil)
                   (hot [_] nil)
                   (priority [_] nil))
-        nil-record (->CustomBid nil nil nil nil nil nil)
+        nil-record (->CustomBid nil nil nil nil nil nil nil nil)
         minimal (reify proto/Bid
                   (request [_] #{:r})
                   (wait-on [_] nil)
                   (block [_] #{})
                   (bthreads [_] nil)
                   (hot [_] nil)
-                  (priority [_] nil))
+                  (priority [_] nil)
+                  proto/ConditionalBid
+                  (wait-where [_] {})
+                  (block-where [_] {}))
         full (reify proto/Bid
                (request [_] #{:r})
                (wait-on [_] #{:w})
                (block [_] #{:blk})
                (bthreads [_] {:child {:request #{:c}}})
                (hot [_] false)
-               (priority [_] -5))]
+               (priority [_] -5)
+               proto/ConditionalBid
+               (wait-where [_] {:w {:id 1}})
+               (block-where [_] {:b {:blocked? true}}))]
     (is (= {:request #{}
             :wait-on #{}
             :block #{}}
@@ -185,10 +299,88 @@
     (is (= {:request #{:r}
             :wait-on #{:w}
             :block #{:blk}
+            :wait-where {:w {:id 1}}
+            :block-where {:b {:blocked? true}}
             :bthreads {:child {:request #{:c}}}
             :hot false
             :priority -5}
            (bid/->map full)))))
+
+(deftest map-variants-implement-bid-and-conditional-bid
+  (testing "large hash-map (PersistentHashMap) supports Bid and ConditionalBid"
+    (let [m (hash-map :request #{:a}
+                      :wait-on #{:a :w}
+                      :block #{:blk}
+                      :wait-where {:b {:id 1}}
+                      :block-where {:c {:id 2}}
+                      :bthreads {:child {:request #{:d}}}
+                      :hot true
+                      :priority 4
+                      :extra-1 1
+                      :extra-2 2)]
+      (is (= #{:a} (proto/request m)))
+      (is (= #{:w} (proto/wait-on m)))
+      (is (= #{:blk} (proto/block m)))
+      (is (= {:b {:id 1}} (proto/wait-where m)))
+      (is (= {:c {:id 2}} (proto/block-where m)))
+      (is (= {:request #{:a}
+              :wait-on #{:w}
+              :block #{:blk}
+              :wait-where {:b {:id 1}}
+              :block-where {:c {:id 2}}
+              :bthreads {:child {:request #{:d}}}
+              :hot true
+              :priority 4}
+             (bid/->map m)))))
+
+  #?(:squint nil
+     :default
+     (testing "sorted-map (PersistentTreeMap) supports Bid and ConditionalBid"
+       (let [sm (sorted-map :request #{:a}
+                            :wait-on #{:a :w}
+                            :block #{:blk}
+                            :wait-where {:b {:id 1}}
+                            :block-where {:c {:id 2}}
+                            :hot false
+                            :priority 9)]
+         (is (= #{:a} (proto/request sm)))
+         (is (= #{:w} (proto/wait-on sm)))
+         (is (= #{:blk} (proto/block sm)))
+         (is (= {:b {:id 1}} (proto/wait-where sm)))
+         (is (= {:c {:id 2}} (proto/block-where sm)))
+         (is (= false (proto/hot sm)))
+         (is (= 9 (proto/priority sm)))
+         (is (= {:request #{:a}
+                 :wait-on #{:w}
+                 :block #{:blk}
+                 :wait-where {:b {:id 1}}
+                 :block-where {:c {:id 2}}
+                 :hot false
+                 :priority 9}
+                (bid/->map sm)))
+         (is (= {:b {:id 1} :b2 {:id 3}}
+                (:wait-where (bid/update sm :wait-where assoc :b2 {:id 3})))))))
+
+  #?(:squint nil
+     :cljs
+     (testing "CLJS ObjMap supports Bid and ConditionalBid"
+       (let [om (cljs.core/obj-map :request #{:a}
+                                   :wait-where {:b {:id 1}}
+                                   :block-where {:c {:id 2}}
+                                   :priority 2)]
+         (is (= #{:a} (proto/request om)))
+         (is (= #{} (proto/wait-on om)))
+         (is (= #{} (proto/block om)))
+         (is (= {:b {:id 1}} (proto/wait-where om)))
+         (is (= {:c {:id 2}} (proto/block-where om)))
+         (is (= 2 (proto/priority om)))
+         (is (= {:request #{:a}
+                 :wait-on #{}
+                 :block #{}
+                 :wait-where {:b {:id 1}}
+                 :block-where {:c {:id 2}}
+                 :priority 2}
+                (bid/->map om)))))))
 
 (deftest bid-update-transforms-canonical-bid-maps
   (testing "returns nil on nil bid"
@@ -215,7 +407,7 @@
                        :priority + 2 3))))
 
   (testing "updates custom defrecord Bid"
-    (let [custom (->CustomBid #{:a} #{:w} #{:blk} {:c {:request #{:c}}} true 2)]
+    (let [custom (->CustomBid #{:a} #{:w} #{:blk} nil nil {:c {:request #{:c}}} true 2)]
       (is (= {:request #{:a}
               :wait-on #{:w :extra}
               :block #{:blk}
@@ -242,6 +434,32 @@
               :block #{:blk}
               :hot true}
              (bid/update reified :wait-on #(into #{:a :b} %))))))
+
+  (testing "preserves and omits :wait-where and :block-where"
+    (let [with-where (bid/->map {:request #{:a}
+                                 :wait-where {:w {:id 1}}
+                                 :block-where {:b [:> :n 5]}})]
+      (is (= {:request #{:a}
+              :wait-on #{}
+              :block #{}
+              :wait-where {:w {:id 1}}
+              :block-where {:b [:> :n 5]}}
+             with-where)))
+    (let [empty-where (bid/->map {:request #{:a}
+                                  :wait-where {}
+                                  :block-where nil})]
+      (is (= {:request #{:a}
+              :wait-on #{}
+              :block #{}}
+             empty-where))
+      (is (not (contains? empty-where :wait-where)))
+      (is (not (contains? empty-where :block-where))))
+    (let [updated (bid/update {:request #{:a}
+                               :wait-where {:w {:id 1}}}
+                              :wait-where assoc :w2 {:id 2})
+          cleared (bid/update updated :wait-where (constantly {}))]
+      (is (= {:w {:id 1} :w2 {:id 2}} (:wait-where updated)))
+      (is (not (contains? cleared :wait-where)))))
 
   (testing "preserves canonical defaults when update produces nil"
     (let [cleared-prio (bid/update {:request #{:a} :priority 5}

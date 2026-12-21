@@ -87,15 +87,18 @@
   [{:keys [bthread->bid saved-bthread-states]}]
   (into {}
         (map (fn [[bthread-name state]]
-               (let [{:keys [priority request wait-on block hot]}
+               (let [{:keys [priority request wait-on block wait-where block-where hot]}
                      (bid/->map (get bthread->bid bthread-name))]
                  [bthread-name
-                  {:state state
-                   :priority priority
-                   :request (set request)
-                   :wait-on (set wait-on)
-                   :block (set block)
-                   :hot? (boolean hot)}])))
+                  (cond-> {:state state
+                           :priority priority
+                           :request (set request)
+                           :wait-on (set wait-on)
+                           :block (set block)
+                           :hot? (boolean hot)}
+                    (seq wait-where) (assoc :wait-where wait-where)
+                    (seq block-where) (assoc :block-where block-where))])))
+
         saved-bthread-states))
 
 (defn- source-of
@@ -122,9 +125,11 @@
     :muted           - set of muted bthread names (empty for baseline)
     :sources         - bthread name -> source text, where available
     :nodes           - node id -> bthread name -> {:state :priority :request :wait-on :block :hot?}
+                       (plus optional :wait-where and :block-where when non-empty)
     :out             - node id -> vector of edges leaving it, each
                        {:from :to :event :fingerprint :type :terminal?
                         :violation? :requested-by}
+    :event-matcher   - optional EventMatcher from the config, when supplied
     :wayfinding      - precomputed reachability sets and root shortest-path tree"
   ([entry] (build entry #{}))
   ([entry muted]
@@ -132,8 +137,10 @@
          all-roles (roles config)
          muted-set (into #{} (filter #(contains? all-roles %)) muted)
          active-config (mute-config config muted-set)
+         event-matcher (:event-matcher config)
          lts (graph/->lts (check/assemble-bthreads active-config)
-                          {:max-nodes (:max-nodes config default-max-nodes)})
+                          (cond-> {:max-nodes (:max-nodes config default-max-nodes)}
+                            (some? event-matcher) (assoc :event-matcher event-matcher)))
          edges (mapv (fn [{:keys [from event] :as edge}]
                        (assoc edge
                               :fingerprint (fingerprint event)
@@ -158,5 +165,7 @@
                                          [bthread-name source])))
                                (:sources entry))
                 :nodes (update-vals (:nodes lts) node->bthreads)
-                :out (group-by :from edges)}]
+                :out (group-by :from edges)}
+         built (cond-> built
+                 (some? event-matcher) (assoc :event-matcher event-matcher))]
      (assoc built :wayfinding (wayfinding/build-index built)))))

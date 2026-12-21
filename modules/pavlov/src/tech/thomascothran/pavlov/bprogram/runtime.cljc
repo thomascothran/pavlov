@@ -464,8 +464,12 @@
 
 (defn- make-program*
   [named-bthreads opts]
-  (let [init-opts (when-let [event-selector (get opts :event-selector)]
-                    {:event-selector event-selector})
+  (let [event-selector (get opts :event-selector)
+        event-matcher (get opts :event-matcher)
+        init-opts (when (or (some? event-selector) (some? event-matcher))
+                    (cond-> {}
+                      (some? event-selector) (assoc :event-selector event-selector)
+                      (some? event-matcher) (assoc :event-matcher event-matcher)))
         initial-state (state/init named-bthreads init-opts)
         !state (atom initial-state)
         in-queue (or (get opts :in-queue) (make-queue))

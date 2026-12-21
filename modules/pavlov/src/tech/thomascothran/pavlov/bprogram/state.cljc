@@ -2,6 +2,7 @@
   (:require [tech.thomascothran.pavlov.bid.proto :as bid]
             [tech.thomascothran.pavlov.bprogram.notification :as notification]
             [tech.thomascothran.pavlov.bprogram.priority :as priority]
+            [tech.thomascothran.pavlov.bprogram.where-index :as where-index]
             [tech.thomascothran.pavlov.event :as event]
             [tech.thomascothran.pavlov.event.selection.defaults :as selection-defaults]))
 
@@ -17,11 +18,14 @@
 
 (defn- merge-notification-results
   [state {:keys [bthread->bid waits requests blocks]}]
-  (-> state
-      (update :bthread->bid merge bthread->bid)
-      (update :waits merge-event->bthreads waits)
-      (update :requests merge-event->bthreads requests)
-      (update :blocks merge-event->bthreads blocks)))
+  (let [spawned-names (keys bthread->bid)]
+    (-> state
+        (update :bthread->bid merge bthread->bid)
+        (update :waits merge-event->bthreads waits)
+        (update :requests merge-event->bthreads requests)
+        (update :blocks merge-event->bthreads blocks)
+        (update :wait-where-index where-index/update-index nil bthread->bid spawned-names :wait-where)
+        (update :block-where-index where-index/update-index nil bthread->bid spawned-names :block-where))))
 
 (defn- bid-events
   "Read the events contributing to one index through the Bid protocol."
@@ -91,6 +95,10 @@
                   bthread->bid bthread-names :requests)
           (update :blocks remove-bthread-bids-from-event-index
                   bthread->bid bthread-names :blocks)
+          (update :wait-where-index where-index/update-index
+                  bthread->bid nil bthread-names :wait-where)
+          (update :block-where-index where-index/update-index
+                  bthread->bid nil bthread-names :block-where)
           (update :bthreads-by-priority
                   priority/remove-priorities
                   bthread->bid
@@ -125,11 +133,14 @@
     (if (seq spawned-bthreads)
       (loop [state state
              spawned-bthreads spawned-bthreads]
-        (let [{spawned-bids :bthread->bid
+        (let [event-matcher (get state :event-matcher)
+              {spawned-bids :bthread->bid
                next-spawned :bthreads
                next-retired :retired-bthreads
                :as notification-results}
-              (notification/notify-bthreads! {:name->bthread spawned-bthreads})
+              (notification/notify-bthreads!
+               (cond-> {:name->bthread spawned-bthreads}
+                 (some? event-matcher) (assoc :event-matcher event-matcher)))
               bthread->bid (get state :bthread->bid)
               replaced-active (into []
                                     (filter #(contains? bthread->bid %))
@@ -187,26 +198,37 @@
   Optional `opts` map:
   - `:event-selector` - custom `EventSelector` implementation or
     `(fn [state] event-or-nil)` used to select the next unblocked event
-    (defaults to `selection.defaults/default-selector`)."
+    (defaults to `selection.defaults/default-selector`).
+  - `:event-matcher` - custom `EventMatcher` implementation used to validate
+    and evaluate `:wait-where` / `:block-where` matchers (defaults to
+    `tech.thomascothran.pavlov.event.match/default-matcher`)."
   ([named-bthreads]
    (init named-bthreads nil))
   ([named-bthreads opts]
    (validate-bthreads! named-bthreads)
    (let [event-selector (get opts :event-selector)
+         event-matcher (get opts :event-matcher)
+         init-state (cond-> {:name->bthread named-bthreads}
+                      (some? event-matcher)
+                      (assoc :event-matcher event-matcher))
          {:keys [bthread->bid waits requests blocks]
           spawned-bthreads :bthreads
           retired-bthreads :retired-bthreads}
-         (notification/notify-bthreads! {:name->bthread named-bthreads})]
+         (notification/notify-bthreads! init-state)]
      (-> (cond-> {:bthread->bid bthread->bid
                   :waits (or waits {})
                   :requests (or requests {})
                   :blocks (or blocks {})
+                  :wait-where-index (where-index/index-from-bids bthread->bid :wait-where)
+                  :block-where-index (where-index/index-from-bids bthread->bid :block-where)
                   :last-event nil
                   :name->bthread named-bthreads
                   :bthreads-by-priority (priority/init-priorities bthread->bid)
                   :requests-by-priority (priority/init-request-priorities bthread->bid)}
            (some? event-selector)
-           (assoc :event-selector event-selector))
+           (assoc :event-selector event-selector)
+           (some? event-matcher)
+           (assoc :event-matcher event-matcher))
          (initialize-spawned-bthreads spawned-bthreads retired-bthreads)
          with-next-event))))
 
@@ -333,6 +355,20 @@
                              retired-bthreads
                              notification-bids)
 
+        next-wait-where-index
+        (where-index/update-index (get state :wait-where-index)
+                                  old-bthread->bid
+                                  next-bthread->bid
+                                  changed-bthreads
+                                  :wait-where)
+
+        next-block-where-index
+        (where-index/update-index (get state :block-where-index)
+                                  old-bthread->bid
+                                  next-bthread->bid
+                                  changed-bthreads
+                                  :block-where)
+
         next-priorities
         (priority/step-priorities (get state :bthreads-by-priority)
                                   old-bthread->bid
@@ -353,6 +389,8 @@
                :waits waits
                :requests requests
                :blocks blocks
+               :wait-where-index next-wait-where-index
+               :block-where-index next-block-where-index
                :bthread->bid next-bthread->bid
                :bthreads-by-priority next-priorities
                :requests-by-priority next-request-priorities)]

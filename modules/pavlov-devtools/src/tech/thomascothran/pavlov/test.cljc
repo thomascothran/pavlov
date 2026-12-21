@@ -24,11 +24,9 @@
 
 (defn passes?
   [scenario event]
-  (let [passes*
-        (if (fn? scenario)
-          scenario
-          (comp (partial = scenario) e/type))]
-    (passes* event)))
+  (if (fn? scenario)
+    (boolean (scenario event))
+    (= scenario (e/type event))))
 
 (defn scenario
   "Check whether `scenario` exists for a group of bthreads
@@ -39,8 +37,12 @@
   Arguments
   =========
   - `bthreads`: mapping of bthread-names to bthreads
-  - `scenarios`: a sequence of either event types
-    or predicate functions that take an event
+  - `scenarios`: a sequence of event types or predicate functions that
+    take an event (use
+    `(tech.thomascothran.pavlov.event.match/where event-type matcher)` to
+    build a validated predicate from a data matcher)
+  - `config` (optional): bprogram config map (forwards optional
+    `:event-matcher` to `bp/execute!`)
 
   `scenarios` do not need to list *every* event that
   happens. The scenario is successful so long as
@@ -104,9 +106,6 @@
       (let [current-scenario   (first remaining-scenarios)
             [current-event
              current-state]    (first remaining-events)
-            scenario-passes? (passes?
-                              current-scenario
-                              current-event)
             stuck-at (first last-match)]
         (cond (nil? current-scenario)
               {:success true
@@ -119,11 +118,14 @@
                :bthread->bid (second last-match)}
 
               :else
-              (recur (conj processed-events current-event)
-                     (if scenario-passes?
-                       (rest remaining-scenarios)
-                       remaining-scenarios)
-                     (rest remaining-events)
-                     (if scenario-passes?
-                       [current-event current-state]
-                       last-match)))))))
+              (let [scenario-passes? (passes?
+                                      current-scenario
+                                      current-event)]
+                (recur (conj processed-events current-event)
+                       (if scenario-passes?
+                         (rest remaining-scenarios)
+                         remaining-scenarios)
+                       (rest remaining-events)
+                       (if scenario-passes?
+                         [current-event current-state]
+                         last-match))))))))

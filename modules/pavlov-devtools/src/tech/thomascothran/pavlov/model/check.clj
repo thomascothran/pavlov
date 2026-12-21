@@ -33,7 +33,9 @@
   | `:environment-bthreads` | map | nil | Map of environment bthreads (default priority `0`) |
   | `:check-deadlock?` | bool | true | Whether to detect deadlocks |
   | `:check-livelock?` | bool | true | Whether to detect livelocks (infinite loops) |
-  | `:possible` | set | nil | Events that must be reachable on at least one path |
+  | `:possible` | set | nil | Event types that must be reachable on at least one path |
+  | `:possible-where` | coll | nil | Collection of `[event-type matcher]` clauses that must each match at least one reachable event |
+  | `:event-matcher` | EventMatcher | nil | Optional `tech.thomascothran.pavlov.event.match.proto/EventMatcher` |
   | `:max-nodes` | int | nil | Limit state space exploration |
 
   ### Return Values
@@ -45,6 +47,7 @@
   {:livelocks [{:path [...] :cycle [...]}]
    :liveness-violation {:node-id ... :path-edges [...] :state {...}}
    :impossible #{:event-a :event-b}
+   :impossible-where [[:account/withdraw {:account-id \"acct-42\"}]]
    :safety-violations [{:event {...} :path [...] :state {...}}]
    :deadlocks [{:path [...] :state {...}}]
    :truncated true}  ;; optional flag when max-nodes exceeded
@@ -53,7 +56,8 @@
   - `:livelocks` — Programs stuck in infinite loops
   - `:liveness-violation` — A hot state obligation that is not met. If there are
     multiple unmet hot state obligations, only one is returned
-  - `:impossible` — Requested possible events were not found in the fully explored LTS
+  - `:impossible` — Requested possible event types were not found in the fully explored LTS
+  - `:impossible-where` — Requested `[event-type matcher]` clauses did not match any event on any explored edge
   - `:safety-violations` — Invariants violated
   - `:deadlocks` — Programs stuck, no events possible
   - `:truncated` — Boolean flag when exploration hit `:max-nodes` limit
@@ -249,6 +253,8 @@
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.bthread-map :as bthread-map]
             [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.internal :as match-internal]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.graph.algo :as algo]
             [tech.thomascothran.pavlov.model.check.livelock :as livelock]
@@ -368,6 +374,45 @@
                        (get lts :edges))]
       (set/difference possible events))))
 
+(defn- validate-possible-where!
+  [possible-where event-matcher]
+  (when (some? possible-where)
+    (when-not (and (not (map? possible-where))
+                   (or (set? possible-where)
+                       (sequential? possible-where)))
+      (throw (ex-info ":possible-where must be a vector, sequence, or set of [event-type matcher] clauses"
+                      {:possible-where possible-where})))
+    (let [match-opts (when (some? event-matcher)
+                       {:event-matcher event-matcher})]
+      (doseq [clause possible-where]
+        (when-not (and (vector? clause) (= 2 (count clause)))
+          (throw (ex-info "Each :possible-where clause must be a [event-type matcher] 2-element vector"
+                          {:clause clause
+                           :possible-where possible-where})))
+        (let [[et m] clause]
+          (when-some [problem (match/where-map-problem {et m} match-opts)]
+            (throw (ex-info "Invalid :possible-where clause"
+                            {:clause clause
+                             :problem problem}))))))))
+
+(defn- find-impossible-where-events
+  "Return a vector of `[event-type matcher]` clauses from `:possible-where`
+  that do not match any event on any explored edge, or `nil` when all match."
+  [lts config]
+  (when-let [possible-where (get config :possible-where)]
+    (let [event-matcher (or (:event-matcher config) match/default-matcher)
+          edges (get lts :edges)
+          unmatched
+          (into []
+                (remove (fn [[et m]]
+                          (some (fn [{:keys [event]}]
+                                  (and (= et (e/type event))
+                                       (match-internal/safe-matches? event-matcher m event nil et)))
+                                edges)))
+                possible-where)]
+      (when (seq unmatched)
+        unmatched))))
+
 (comment
   (-> (graph/->lts
        {:a->c (b/scenario [{:request #{:a}}
@@ -392,7 +437,12 @@
       wrap with b/with-priority + bp/external-priority for queued inputs)
     :check-livelock? - if true, detect livelocks (default: true)
     :check-deadlock? - if true, detect deadlocks (default: true)
-    :possible (optional) - a set of events that must be possible
+    :possible (optional) - a set of event types that must be possible
+    :possible-where (optional) - a vector, sequence, or set of
+      [event-type matcher] clauses that must each match at least one reachable
+      event
+    :event-matcher (optional) - custom EventMatcher implementation passed to
+      graph/->lts and :possible-where evaluation
     :max-nodes - maximum nodes to explore (optional)
 
   Returns:
@@ -400,15 +450,18 @@
   - A map with non-empty result categories:
     {:livelocks [{:path [...] :cycle [...]}]
      :liveness-violation {:node-id ... :path-edges [...] :state {...}} ;; at most 1
-     :impossible #{:event-a :event-b} ;; impossible events
+     :impossible #{:event-a :event-b} ;; impossible event types
+     :impossible-where [[:account/withdraw {:account-id \"acct-42\"}]]
      :safety-violations [{:event ... :path [...] :state {...}}]
      :deadlocks [{:path [...] :state {...}}]
      :truncated true}  ;; optional flag when max-nodes exceeded"
   [config]
+  (validate-possible-where! (:possible-where config) (:event-matcher config))
   (let [all-bthreads (assemble-bthreads config)
         ;; Build LTS graph
         lts-opts (cond-> {}
-                   (:max-nodes config) (assoc :max-nodes (:max-nodes config)))
+                   (:max-nodes config) (assoc :max-nodes (:max-nodes config))
+                   (some? (:event-matcher config)) (assoc :event-matcher (:event-matcher config)))
         lts (graph/->lts all-bthreads lts-opts)
         truncated? (:truncated lts)
         tree (path-tree lts)
@@ -426,10 +479,13 @@
         ;; Don't report impossible events if truncated (likely false negatives)
         impossible (when-not truncated?
                      (find-impossible-events lts config))
+        impossible-where (when-not truncated?
+                           (find-impossible-where-events lts config))
 
         ;; Build categorized result map - only include non-empty categories
         result (cond-> nil
                  (seq impossible) (assoc :impossible impossible)
+                 (seq impossible-where) (assoc :impossible-where impossible-where)
                  (seq livelocks) (assoc :livelocks livelocks)
                  (seq liveness-violation) (assoc :liveness-violation liveness-violation)
                  (seq safety-violations) (assoc :safety-violations safety-violations)

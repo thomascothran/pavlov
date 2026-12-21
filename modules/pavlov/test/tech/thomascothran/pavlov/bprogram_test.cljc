@@ -309,22 +309,26 @@
      (fn [result]
        (is (= done-event result))))))
 
-(deftest invalid-runtime-bid-priority-terminates-program-cleanly
-  (let [!seen (atom [])]
+(deftest invalid-runtime-bid-priority-retires-offender-and-continues
+  (let [!seen (atom [])
+        done-event {:type :done :terminal true}]
     (await-check
      (bp/execute! {:broken (b/bids [{:request #{:go}}
                                     {:request #{:bad} :priority :high}])
                    :peer (b/bids [{:wait-on #{:go}}
-                                  {:request #{:peer-urgent} :priority 1000}])}
+                                  {:request #{:peer-urgent} :priority 1000}
+                                  {:request #{done-event}}])}
                   {:kill-after 1000
                    :subscribers {:log (fn [e _] (swap! !seen conj e) nil)}})
      (fn [result]
-       (is (= :pavlov/invalid-bid-priority (:type result)))
-       (is (true? (:invariant-violated result)))
-       (is (true? (:terminal result)))
-       (is (= :broken (:bthread result)))
-       (is (= :high (:priority result)))
-       (is (= [:go result] @!seen))))))
+       (let [err (second @!seen)]
+         (is (= done-event result))
+         (is (= :pavlov/invalid-bid-priority (:type err)))
+         (is (true? (:invariant-violated err)))
+         (is (not (:terminal err)))
+         (is (= :broken (:bthread err)))
+         (is (= :high (:priority err)))
+         (is (= [:go err :peer-urgent done-event] @!seen)))))))
 
 (deftest subscriber-should-receive-event-after-bthread-executes
   (let [!stack (atom [])
@@ -529,17 +533,23 @@
        (is (= child-event result))
        (is (= [:start :start :child] (map event/type @!events)))))))
 
-(deftest initialization-errors-are-terminal
-  (await-check
-   (bp/execute!
-    {:broken (b/step (fn [_ _] (throw (ex-info "init failed" {:stage :init}))))
-     :done (b/bids [{:request #{{:type :done :terminal true}}}])}
-    {:kill-after 1000})
-   (fn [result]
-     (is (= :pavlov/unhandled-step-fn-error (:type result)))
-     (is (true? (:terminal result)))
-     (is (true? (:invariant-violated result)))
-     (is (= {:stage :init} (get-in result [:error :data]))))))
+(deftest initialization-errors-are-non-terminal-and-retire-offender
+  (let [!seen (atom [])
+        done-event {:type :done :terminal true}]
+    (await-check
+     (bp/execute!
+      {:broken (b/step (fn [_ _] (throw (ex-info "init failed" {:stage :init}))))
+       :done (b/bids [{:request #{done-event}}])}
+      {:kill-after 1000
+       :subscribers {:log (fn [e _] (swap! !seen conj e) nil)}})
+     (fn [result]
+       (let [err (first @!seen)]
+         (is (= done-event result))
+         (is (= :pavlov/unhandled-step-fn-error (:type err)))
+         (is (not (:terminal err)))
+         (is (true? (:invariant-violated err)))
+         (is (= {:stage :init} (get-in err [:error :data])))
+         (is (= [err done-event] @!seen)))))))
 
 (deftest subscriber-replies-survive-quiescence-and-preserve-order
   (let [run-case
@@ -866,6 +876,50 @@
                       (is (= #{:worker} @!make-program-keys)
                           "make-program! bthread->bids must exclude :pavlov.internal/* bthreads")
                       (done))))))))
+
+(deftest execute-supports-event-matchers-end-to-end
+  (let [!seen (atom [])
+        bthreads
+        {:compliance {:block-where
+                      {:wire/send [:and
+                                   [:> :amount 10000]
+                                   [:not {:dual-approved? true}]]}}
+         :order-ready (b/after-all-where
+                       [[:wire/send {:dual-approved? true}]
+                        [:audit/ok {:batch 1}]]
+                       (fn [events]
+                         {:request #{{:type :batch/done
+                                      :count (count events)
+                                      :terminal true}}}))
+         :sender (b/scenario
+                  [{:request [{:type :wire/send :amount 25000 :dual-approved? false}
+                              {:type :wire/send :amount 500 :dual-approved? false}]}
+                   {:request #{{:type :wire/send :amount 25000 :dual-approved? true}}}
+                   {:request #{{:type :audit/ok :batch 1}}}
+                   {:wait-where {:batch/done {:count 2}}}]
+                  {:until-where {:batch/cancelled {:batch 1}}})}
+        done-p (bp/execute! bthreads
+                            {:subscribers
+                             {:log (fn [e _] (swap! !seen conj e))}})]
+    #?(:clj
+       (let [terminal (deref done-p 2000 ::timeout)]
+         (is (= {:type :batch/done :count 2 :terminal true} terminal))
+         (is (= [{:type :wire/send :amount 500 :dual-approved? false}
+                 {:type :wire/send :amount 25000 :dual-approved? true}
+                 {:type :audit/ok :batch 1}
+                 {:type :batch/done :count 2 :terminal true}]
+                @!seen)))
+       :cljs
+       (async done
+              (-> done-p
+                  (.then (fn [terminal]
+                           (is (= {:type :batch/done :count 2 :terminal true} terminal))
+                           (is (= [{:type :wire/send :amount 500 :dual-approved? false}
+                                   {:type :wire/send :amount 25000 :dual-approved? true}
+                                   {:type :audit/ok :batch 1}
+                                   {:type :batch/done :count 2 :terminal true}]
+                                  @!seen))
+                           (done))))))))
 
 #?(:clj
    (deftest execute-runs-pure-program-synchronously-on-caller-thread

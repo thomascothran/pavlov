@@ -191,6 +191,38 @@ Bids sharing the same winning `:priority` compete equally (non-deterministic at 
 
 Within a single bid, `:request` uses Clojure's collection semantics: an unordered set (`#{...}`) gives its requested events equal priority, while an ordered vector (`[...]`) selects the first unblocked event in order.
 
+### Event Matchers (`:wait-where`, `:block-where`, `:until-where`)
+
+Unconditional `:wait-on` and `:block` match by `(event/type event)`. When a bthread needs to wait on or block only events whose payload satisfies a condition—without splitting event types per entity or threshold—use pure-EDN **event matchers** under `:wait-where` and `:block-where` (keyed by event type: `{event-type matcher}`):
+
+```clojure
+;; Per-entity fraud hold (plain-map recursive submap matching)
+{:block-where {:account/withdraw {:account-id "acct-42"}}
+ :wait-where  {:fraud/cleared    {:account-id "acct-42"}}}
+
+;; Additive compliance rule (built-in numeric and boolean operators)
+{:block-where
+ {:wire/send [:and
+              [:> :amount 10000]
+              [:not {:dual-approved? true}]]}}
+
+;; Correlation-ID cancellation in b/scenario and prerequisites in b/after-all-where
+(b/scenario steps {:until #{:system/shutdown}
+                   :until-where {:order/cancelled {:order-id order-id}}})
+
+(b/after-all-where [[:payment/authorized {:order-id 42}]
+                    [:packing/completed  {:order-id 42}]]
+                   (fn [[payment packing]]
+                     {:request #{{:type :order/ready :order-id 42}}}))
+```
+
+Conditional bids are exposed through the separate, non-breaking `tech.thomascothran.pavlov.bid.proto/ConditionalBid` protocol (`wait-where`, `block-where`), leaving 5.1 `bid.proto/Bid` unchanged. Event matchers are evaluated via `tech.thomascothran.pavlov.event.match.proto/EventMatcher` (defaulting to the open `tech.thomascothran.pavlov.event.match/matches?` multimethod across JVM, ClojureScript, and Squint; pass `:event-matcher` to `bprogram`, `state/init`, `graph/->lts`, `model.check/check`, or `pavlov.test/scenario` for an isolated custom matcher registry):
+- **Plain maps** (`{:a {:b 1}}`) perform recursive submap matching (extra keys ignored; vectors inside plain maps are literal data values).
+- **Leaf operators**: `[:= k v]` / `[:= v]` (exact equality; 2-arg `[:= k nil]` requires a lookupable target), `[:contains? k]`, `[:< k n]` / `[:< n]`, `[:<= k n]` / `[:<= n]`, `[:> k n]` / `[:> n]`, `[:>= k n]` / `[:>= n]`, and `[:member? k coll]` / `[:member? coll]`.
+- **Combinators & navigation**: `[:and ...]`, `[:or ...]`, `[:not m]`, 3-branch `[:if cond then else]`, `[:at [k1 k2 ...] sub-m]` (the only operator taking a `get-in` path vector), `[:some k elem-m]`, and `[:every k elem-m]`.
+- **Custom extensions**: extend `match/matches?` (and optionally `match/matcher-problem`) via `defmethod` with a namespaced keyword, or pass a custom `EventMatcher` via `:event-matcher`, so bids remain pure, value-equal, model-checkable EDN. Invalid matchers in bids emit a non-terminal `:pavlov/invalid-bid-matcher` event (`:bthread`, `:invariant-violated true`) at `##Inf` priority, retiring only the offending bthread so consumers can observe it or decide whether to terminate.
+- **Devtools support**: assert payload-specific reachability with `:possible-where` in `model.check/check`, and select payload-matched events with `(match/where event-type matcher)` predicates in `nav/to`, `nav/follow`, and `pavlov.test/scenario`.
+
 ## Internal and External Events
 
 Queued external events submitted via `bp/submit-event!` (including `pavlov.io` replies) are requested at `bp/external-priority` (`-1000000`, configurable via `:external-event-priority`).
@@ -246,8 +278,8 @@ If you want to set the fireworks off 10,000 times, you can use `repeat`:
   {:request #{:fireworks}})     ;; <- this event is requested 10000 times
 ```
 
-### `after-all`
-Use `after-all` when you want to wait on a set of prior events, regardless of the order they occur in.
+### `after-all` and `after-all-where`
+Use `after-all` when you want to wait unconditionally on a set of prior event types (`#{...}`), regardless of the order they occur in. When prerequisites need payload matchers (or repeated slots of the same event type), use `b/after-all-where` with a vector, list, or set of `[event-type matcher]` clauses (single-slot consumption; sequential inputs pass matched events positionally to `f`).
 
 ```clojure
 (require '[tech.thomascothran.pavlov.bthread :as b])
@@ -456,11 +488,11 @@ The functions in `subscribers` are invoked with two arguments: the selected even
 A `tap` subscriber is implemented in `tech.thomascothran.pavlov.subscribers.tap` (devtools module). This subscriber shows, on each sync:
 
 - What event was selected
-- What event types are blocked
-- What events were requested, and which of them are not blocked
-- What event types are being waited on
+- What event types are blocked (`:blocked`) or conditionally blocked (`:blocking-where`)
+- What events were requested, and which of them are not blocked (respecting both `:block` and `:block-where`)
+- What event types are being waited on (`:waiting-on`, `:waiting-where`)
 - A map of bthreads to bids
-- A map of requested events, waited-on types, and blocked types to bthreads
+- A map of requested events, waited-on/wait-where types, and blocked/block-where types to bthreads
 
 
 Here is an example of how the tap subscriber can be used with [portal](https://github.com/djblue/portal).

@@ -3,6 +3,8 @@
             [tech.thomascothran.pavlov.bprogram :as bp]
             [tech.thomascothran.pavlov.bthread :as b]
             [tech.thomascothran.pavlov.event :as e]
+            [tech.thomascothran.pavlov.event.match :as match]
+            [tech.thomascothran.pavlov.event.match.proto :as match-proto]
             [tech.thomascothran.pavlov.model.check :as check]))
 
 (deftest good-morning-evening-model-check
@@ -1426,3 +1428,136 @@
                                       :priority -10}])}
                  :possible #{:fallback-done}})]
     (is (nil? result))))
+
+(deftest check-enforces-block-where-and-catches-invalid-matchers
+  (testing "additive :block-where compliance rule prevents safety violations while allowing valid wires"
+    (let [result
+          (check/check
+           {:bthreads
+            {:compliance {:block-where
+                          {:wire/send [:and
+                                       [:> :amount 10000]
+                                       [:not {:dual-approved? true}]]}}
+             :finish (b/scenario [{:wait-on #{:wire/send}}
+                                  {:request #{{:type :done :terminal true}}}])}
+            :environment-bthreads
+            {:transfers (b/bids [{:request #{{:type :wire/send :amount 25000 :dual-approved? false}
+                                             {:type :wire/send :amount 500 :dual-approved? false}
+                                             {:type :wire/send :amount 25000 :dual-approved? true}}}])}
+            :safety-bthreads
+            {:no-unapproved-large-wire
+             (b/scenario [{:wait-where {:wire/send [:and
+                                                    [:> :amount 10000]
+                                                    [:not {:dual-approved? true}]]}}
+                          {:request #{{:type :violation/unapproved-wire
+                                       :invariant-violated true
+                                       :terminal true}}}])}
+            :possible #{:done}
+            :max-nodes 50})]
+      (is (nil? result))))
+
+  (testing "invalid bid matcher is reported automatically as a safety violation"
+    (let [result (check/check
+                  {:bthreads {:broken (b/bids [{:wait-where {:a [:no/such-op 1]}}])}
+                   :max-nodes 20})]
+      (is (= #{:pavlov/invalid-bid-matcher} (violation-types result))))))
+
+(deftest check-possible-where-and-event-matcher
+  (testing ":possible-where passes when all payload-specific events are reachable"
+    (let [result
+          (check/check
+           {:bthreads
+            {:ledger (b/bids [{:request #{{:type :account/withdraw :account-id "acct-42" :amount 100}
+                                          {:type :account/withdraw :account-id "acct-99" :amount 250}}}
+                              {:request #{{:type :done :terminal true}}}])}
+            :possible-where [[:account/withdraw {:account-id "acct-42"}]
+                             [:account/withdraw [:and {:account-id "acct-99"} [:> :amount 200]]]]
+            :max-nodes 500})]
+      (is (nil? result))))
+
+  (testing ":possible-where reports :impossible-where when :block-where blocks an expected payload"
+    (let [result
+          (check/check
+           {:bthreads
+            {:fraud-hold {:block-where {:account/withdraw {:account-id "acct-42"}}}
+             :ledger (b/bids [{:request #{{:type :account/withdraw :account-id "acct-42"}
+                                          {:type :account/withdraw :account-id "acct-99"}}}
+                              {:request #{{:type :done :terminal true}}}])}
+            :possible-where [[:account/withdraw {:account-id "acct-42"}]
+                             [:account/withdraw {:account-id "acct-99"}]]
+            :max-nodes 500})]
+      (is (= {:impossible-where [[:account/withdraw {:account-id "acct-42"}]]}
+             result))))
+
+  (testing ":possible-where is suppressed when graph exploration is truncated"
+    (let [result
+          (check/check
+           {:bthreads
+            {:chain (b/bids [{:request #{:a}}
+                             {:request #{:b}}
+                             {:request #{:c}}
+                             {:request #{{:type :done :terminal true}}}])}
+            :possible-where [[:never/happens {:id 1}]]
+            :max-nodes 2})]
+      (is (true? (:truncated result)))
+      (is (not (contains? result :impossible-where)))))
+
+  (testing ":possible-where validates clauses eagerly"
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #":possible-where must be a vector, sequence, or set"
+         (check/check
+          {:bthreads {:ok (b/bids [{:request #{{:type :done :terminal true}}}])}
+           :possible-where {:account/withdraw {:account-id "acct-42"}}
+           :max-nodes 500})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Each :possible-where clause must be a \[event-type matcher\] 2-element vector"
+         (check/check
+          {:bthreads {:ok (b/bids [{:request #{{:type :done :terminal true}}}])}
+           :possible-where [:account/withdraw]
+           :max-nodes 500})))
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"Invalid :possible-where clause"
+         (check/check
+          {:bthreads {:ok (b/bids [{:request #{{:type :done :terminal true}}}])}
+           :possible-where [[:account/withdraw [:no/such-op 1]]]
+           :max-nodes 500}))))
+
+  (testing ":event-matcher option is threaded into graph/->lts and :possible-where"
+    (let [custom-matcher
+          (reify match-proto/EventMatcher
+            (matches? [_ matcher event]
+              (if (and (vector? matcher) (= :custom/vip? (first matcher)))
+                (= (second matcher) (:tier event))
+                (match-proto/matches? match/default-matcher matcher event)))
+            (matcher-problem [_ matcher]
+              (if (and (vector? matcher)
+                       (= 2 (count matcher))
+                       (= :custom/vip? (first matcher)))
+                nil
+                (match-proto/matcher-problem match/default-matcher matcher))))
+          passing
+          (check/check
+           {:bthreads
+            {:gate {:block-where {:order/submit [:custom/vip? :blocked]}}
+             :orders (b/bids [{:request #{{:type :order/submit :tier :blocked}
+                                          {:type :order/submit :tier :gold}}}
+                              {:request #{{:type :done :terminal true}}}])}
+            :event-matcher custom-matcher
+            :possible-where [[:order/submit [:custom/vip? :gold]]]
+            :max-nodes 500})
+          failing
+          (check/check
+           {:bthreads
+            {:gate {:block-where {:order/submit [:custom/vip? :blocked]}}
+             :orders (b/bids [{:request #{{:type :order/submit :tier :blocked}
+                                          {:type :order/submit :tier :gold}}}
+                              {:request #{{:type :done :terminal true}}}])}
+            :event-matcher custom-matcher
+            :possible-where [[:order/submit [:custom/vip? :blocked]]]
+            :max-nodes 500})]
+      (is (nil? passing))
+      (is (= {:impossible-where [[:order/submit [:custom/vip? :blocked]]]}
+             failing)))))

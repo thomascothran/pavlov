@@ -121,6 +121,9 @@
     + `:publisher` - custom `Publisher` implementation (advanced).
     + `:event-selector` - custom `EventSelector` implementation or
       `(fn [state] event-or-nil)` controlling single-event selection (advanced).
+    + `:event-matcher` - custom `EventMatcher` implementation controlling
+      validation and evaluation of `:wait-where` / `:block-where` matchers
+      (advanced).
     + `:in-queue` - custom `NonBlockingQueue` (cross-platform) or
       `BProgramQueue` (CLJ) implementation (advanced).
 
@@ -152,6 +155,9 @@
     + `:publisher` - custom `Publisher` implementation (advanced).
     + `:event-selector` - custom `EventSelector` implementation or
       `(fn [state] event-or-nil)` controlling single-event selection (advanced).
+    + `:event-matcher` - custom `EventMatcher` implementation controlling
+      validation and evaluation of `:wait-where` / `:block-where` matchers
+      (advanced).
     + `:in-queue` - custom `NonBlockingQueue` (cross-platform) or
       `BProgramQueue` (CLJ) implementation (advanced).
 

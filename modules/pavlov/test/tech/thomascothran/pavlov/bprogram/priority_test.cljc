@@ -138,7 +138,7 @@
                     :cljs js/Error)
                  (priority/tiers bad #{:a})))))
 
-(deftest runtime-invalid-bid-priority-at-init-emits-terminal-error-event
+(deftest runtime-invalid-bid-priority-at-init-emits-non-terminal-error-event
   (doseq [bad [##NaN :high "1" true [] {}]]
     (let [bad-bid {:request #{:should-not-fire}
                    :block #{:high-peer}
@@ -149,7 +149,7 @@
           err (:next-event s)]
       (is (= :pavlov/invalid-bid-priority (:type err)))
       (is (true? (:invariant-violated err)))
-      (is (true? (:terminal err)))
+      (is (not (:terminal err)))
       (is (= :bad (:bthread err)))
       (is (nil? (:event err)))
       (is (= (dissoc bad-bid :priority) (dissoc (:bid err) :priority)))
@@ -165,9 +165,9 @@
           "Malformed bid's :request must not be indexed")
       (let [after-err (state/step s err)]
         (is (not (contains? (:name->bthread after-err) :bad))
-            "Broken bthread retires cleanly when the terminal error event is stepped")))))
+            "Broken bthread retires cleanly when the error event is stepped")))))
 
-(deftest runtime-invalid-bid-priority-on-step-emits-terminal-error-event
+(deftest runtime-invalid-bid-priority-on-step-emits-non-terminal-error-event
   (let [flaky (b/bids [{:request #{:step-1}}
                        {:request #{:should-not-fire}
                         :bthreads {:never-spawned {:request #{:child}}}
@@ -180,7 +180,7 @@
     (is (= :step-1 (:next-event s0)))
     (is (= :pavlov/invalid-bid-priority (:type err)))
     (is (true? (:invariant-violated err)))
-    (is (true? (:terminal err)))
+    (is (not (:terminal err)))
     (is (= :flaky (:bthread err)))
     (is (= :step-1 (:event err)))
     (is (not (contains? (:name->bthread s1) :never-spawned)))
@@ -198,7 +198,12 @@
         err (:next-event s1)]
     (is (= :pavlov/unhandled-step-fn-error (:type err)))
     (is (true? (:invariant-violated err)))
-    (is (true? (:terminal err)))))
+    (is (not (:terminal err)))
+    (let [s2 (state/step s1 err)]
+      (is (not (contains? (:name->bthread s2) :broken))
+          "Crashed bthread retires cleanly when its error event is stepped")
+      (is (= :peer-urgent (:next-event s2))
+          "Healthy peer bthreads continue after the crashed bthread retires"))))
 
 (deftest same-priority-bid-change-preserves-tier-map-identity
   (let [worker (b/bids [{:request #{:a} :priority 3}
@@ -443,7 +448,7 @@
             err (:next-event s0)]
         (is (= :pavlov/invalid-bid-priority (:type err)))
         (is (true? (:invariant-violated err)))
-        (is (true? (:terminal err)))
+        (is (not (:terminal err)))
         (is (= :bad (:bthread err)))))
     (testing (str "stateful bthread emitting invalid priority on step " bad)
       (let [s0 (state/init {:bad (b/shift-priority -10
@@ -457,7 +462,7 @@
         (is (= :step-1 (:next-event s0)))
         (is (= :pavlov/invalid-bid-priority (:type err)))
         (is (true? (:invariant-violated err)))
-        (is (true? (:terminal err)))
+        (is (not (:terminal err)))
         (is (= :bad (:bthread err)))
         (is (= :step-1 (:event err)))))
     (testing (str "plain map bthread with invalid priority " bad)
@@ -468,7 +473,7 @@
             err (:next-event s0)]
         (is (= :pavlov/invalid-bid-priority (:type err)))
         (is (true? (:invariant-violated err)))
-        (is (true? (:terminal err)))
+        (is (not (:terminal err)))
         (is (= :bad (:bthread err)))))))
 
 (deftest shift-priority-construction-time-validation
