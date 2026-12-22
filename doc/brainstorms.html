@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pavlov brainstorms</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#111416);--ink:light-dark(#15181b,#e9ecee);--soft:light-dark(#555d64,#a4adb4);
+--rule:light-dark(#d9dde0,#30363b);--wash:light-dark(#f3f5f6,#1a1f22);
+--req:light-dark(#1d62c4,#6ea6f5);--blk:light-dark(#b3261e,#f28b82);--band:light-dark(#123a75,#0c2549)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:60px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.58 "Source Sans 3","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.w{max-width:1060px;margin:auto;padding-inline:max(16px,3vw)}
+header{background:var(--band);color:#fff;padding-block:44px 36px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.08;margin:0 0 14px;max-width:22ch}
+header p{max-width:66ch;margin:0 0 10px;color:#dce6f5}
+nav{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--rule);z-index:2}
+nav div{display:flex;gap:20px;overflow-x:auto;padding-block:11px;font-size:15px}
+nav a{flex:none}
+a{color:var(--req)}
+h2{font-size:28px;line-height:1.15;margin:56px 0 8px}
+h2+p{max-width:70ch;margin-top:0}
+h3{font-size:19px;line-height:1.3;margin:0 0 6px}
+section p,section li{max-width:72ch}
+.i{border-top:1px solid var(--rule);padding:20px 0 8px;display:grid;grid-template-columns:52px minmax(0,1fr);gap:0 14px}
+.i>b{font-size:19px;color:var(--req);line-height:1.3}
+.i p{margin:0 0 9px}
+.k{color:var(--soft);font-size:15px}
+.k strong{color:var(--ink)}
+.tag{font-weight:400;font-size:14px;color:var(--soft);white-space:nowrap}
+.star{color:var(--blk);font-weight:600}
+pre{background:var(--wash);padding:12px 14px;overflow-x:auto;font:13.5px/1.5 ui-monospace,Menlo,Consolas,monospace;margin:4px 0 12px}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
+pre code{font-size:1em;overflow-wrap:normal}
+.t{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:8px 0 14px}
+th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--rule)}
+.chart{margin:18px 0 6px}
+.r{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr);gap:4px 14px;align-items:center;margin:7px 0}
+.b{display:flex;align-items:center;gap:8px}
+.b i{display:block;height:20px;background:var(--req);border-radius:0 4px 4px 0;flex:none;width:calc((100% - 66px)*var(--v))}
+@media(max-width:600px){.r{grid-template-columns:1fr}.i{grid-template-columns:1fr}}
+footer{color:var(--soft);padding-block:20px 50px}
+</style>
+</head>
+<body>
+<header><div class="w">
+<h1>Make bthreads data, and most of the rest follows</h1>
+<p>A brainstorm on what Pavlov could become: 38 ideas, each with its prior work and what could kill it. Several were tested against the real rules in Lassie.</p>
+<p>21 December 2026. Every idea has an ID, so you can say "develop A1" or "drop F3".</p>
+</div></header>
+<nav><div class="w">
+<a href="#start">Where to start</a><a href="#facts">Measurements</a><a href="#a">A. Data</a><a href="#b">B. Checking</a><a href="#c">C. Durable</a><a href="#d">D. Understanding</a><a href="#e">E. Decision models</a><a href="#f">F. Networks</a><a href="#g">G. Authoring</a><a href="#h">H. Wild</a><a href="#src">Sources</a>
+</div></nav>
+<main class="w">
+
+<section id="start">
+<h2>Where I would start</h2>
+<p>Three foundations unlock most of this page. Each is useful alone.</p>
+<ol>
+<li><strong>Bthreads that carry their own data (A1, A2).</strong> Keep writing ordinary functions, but have each one remember its source and the values it closed over. A spike of this works.</li>
+<li><strong>Modules with declared ports (B1).</strong> The same declaration can generate environment bthreads, show where to split a model check, and later say what crosses a network.</li>
+<li><strong>A journal of selected events (C1).</strong> It gives you durability, and also trace replay, production maps and upgrade checks.</li>
+</ol>
+<p>Two ideas look like flagships, because behavioral programming does them unusually well:</p>
+<ul>
+<li><strong>Check a deploy against every workflow in flight (C2).</strong> Changed logic is the hard problem in durable execution. Pavlov could answer it before you ship.</li>
+<li><strong>Let a decision model choose only among legal events (E1).</strong> Rules decide what is allowed and the model decides what is best. An illegal choice can't be expressed.</li>
+</ul>
+<p>Two small jobs are worth doing whatever you pick: per-obligation liveness (B6), which fixes a false alarm I reproduced on 5.3, and rule-deletion testing (B5).</p>
+</section>
+
+<section id="facts">
+<h2>What I measured</h2>
+<p>I ran these on Lassie's 42 model-check configurations, using the Pavlov versions Lassie has pinned. The liveness test used current 5.3 source. No Lassie file was changed.</p>
+<h3>The biggest model has 13,871 states, but far fewer behaviors</h3>
+<div class="chart" role="img" aria-label="Membership directory model: 13,871 states; 2,537 that behave differently; 588 by event type only; 287 by public event types only">
+<div class="r"><span>States explored</span><span class="b"><i style="--v:1"></i>13,871</span></div>
+<div class="r"><span>States that behave differently</span><span class="b"><i style="--v:.183"></i>2,537</span></div>
+<div class="r"><span>…comparing event types only</span><span class="b"><i style="--v:.042"></i>588</span></div>
+<div class="r"><span>…and public event types only</span><span class="b"><i style="--v:.021"></i>287</span></div>
+</div>
+<p class="k">Membership directory model (<code>jdbc.query.membership.directory</code>). "Public" was a guess from event names: I hid lookups, their answers and acceptances. Across all 42 configurations, 52,333 states reduce to about 3,100 on the same basis.</p>
+<div class="t"><table>
+<thead><tr><th>Question</th><th>Result</th><th>Matters for</th></tr></thead>
+<tbody>
+<tr><td>How much of the state space is only watching?</td><td>Removing safety and scenario bthreads takes 52,333 states down to 24,735. Observers cause 53% of it.</td><td>B4</td></tr>
+<tr><td>Can the environment be inferred?</td><td>"Awaited but never requested by the rules" finds 398 of the 446 event types the environments supply (89%), with 86 extras. It misses none in the pure domain models. The misses are all in bridge and JDBC models.</td><td>B1</td></tr>
+<tr><td>How much of a scenario is already data?</td><td>Of 678 steps in Lassie's source, 421 (62%) are literal maps. Another 110 (16%) are functions using only core data operations, 122 (18%) call other functions, and 25 (4%) spawn children.</td><td>A1, A3</td></tr>
+<tr><td>Can running bthreads be saved?</td><td>All 2,477 distinct rule states were plain data: no functions or objects. But 373 of 542 bthreads were spawned mid-run, so restoring them needs to know what built them.</td><td>A2, C1</td></tr>
+<tr><td>Do the checks notice a missing rule?</td><td>I deleted 133 rules one at a time, in 254 runs. Every rule was noticed by at least one model. In 160 runs, no safety rule objected: only a scenario or liveness check did.</td><td>B5</td></tr>
+<tr><td>Is overlapping hotness really a false alarm?</td><td>Yes. Two orders that are each always paid pass separately, but fail together when they overlap.</td><td>B6</td></tr>
+</tbody></table></div>
+<p class="k"><strong>Limits.</strong> One codebase, written by people who know Pavlov well. The step counts come from reading source and are approximate. Rule deletion covered only the <code>lassie</code> module's models under 3,000 states.</p>
+</section>
+
+<section id="a">
+<h2>A. Bthreads as data</h2>
+<p>You wanted this originally, but some steps have to compute. The way out may be to keep the functions and stop them being opaque.</p>
+
+<div class="i"><b>A1</b><div><h3>Functions that remember their source <span class="star">start here</span></h3>
+<p>A small macro replaces <code>fn</code> in a scenario step. It returns a normal function that also carries its source form and the values it closed over.</p>
+<pre><code>;; sketch, not an API
+(b/fn [{:keys [event]}]
+  {:bid (when-not (get-in event [:reward :active?])
+          {:request #{{:type :redemption-rejected
+                       :redemption-id redemption-id}}})})
+
+;; its data:
+{:form   (fn [{:keys [event]}] …)
+ :locals {redemption-id #uuid "7777…"}
+ :ns     lassie.command.redemption.redeeming}</code></pre>
+<p>I tried it on a rule shaped like Lassie's inactive-reward rule. Written to text, read back and re-evaluated, it gave an identical state graph.</p>
+<p class="k"><strong>Unlocks:</strong> comparing versions, showing code in the explorer, static analysis, and safe generation by agents. <strong>Prior work:</strong> data-first descriptions are Clojure's own habit, and <code>b/thread</code> is already a macro. <strong>Could kill it:</strong> closed-over values that aren't data; ClojureScript and Squint can carry the form but can't easily evaluate it, so there A2 has to do the restoring.</p></div></div>
+
+<div class="i"><b>A2</b><div><h3>Spawn by constructor reference</h3>
+<p>Let a bid spawn <code>{:make `make-redemption-is-accepted :args [id]}</code> as well as a live bthread. A bthread's identity becomes constructor, arguments and state, which is all data.</p>
+<p>It also removes the reused-instance bug by design, because every spawn builds a new instance.</p>
+<p class="k"><strong>Unlocks:</strong> C1, C2, F2. <strong>Could kill it:</strong> little; it can be added beside the current form. Renaming a constructor needs an alias table.</p></div></div>
+
+<div class="i"><b>A3</b><div><h3>A small step language for the common case</h3>
+<p>Most function steps ask "does this event match?" and then copy fields into a request. <code>:wait-where</code> matchers already express the first half. Add the second half, and about 78% of Lassie's steps could be pure data.</p>
+<pre><code>;; sketch
+{:when [:event {:reward {:active? false}}]
+ :request #{{:type :redemption-rejected
+             :redemption-id [:state :redemption-id]}}
+ :priority 60}</code></pre>
+<p class="k"><strong>Unlocks:</strong> symbolic checking (B8), since a solver can reason about it. <strong>Prior work:</strong> <a href="#s-sfa">symbolic automata</a> put predicates on transitions and keep much of ordinary automata theory. <strong>Could kill it:</strong> becoming a poor second Clojure. A1 gives most of the benefit, so I would add this only where a tool needs it.</p></div></div>
+
+<div class="i"><b>A4</b><div><h3>Bthreads that build an event together</h3>
+<p>Today a bthread requests a finished event. Instead, one could ask for "an appointment", others add "on a weekday", "not when Ann is away" and "within 14 days", and a solver finds an event that satisfies all of them.</p>
+<p class="k"><strong>Good for:</strong> scheduling, pricing, allocation. <strong>Prior work:</strong> <a href="#s-comp">Katz, Marron, Sadon and Weiss (2019)</a> did this with SAT/SMT solvers; <a href="#s-bppy">BPpy</a> ships a Z3 version. <strong>Could kill it:</strong> a solver can't live in zero-dependency core, though a finite list of candidates and matchers could.</p></div></div>
+</section>
+
+<section id="b">
+<h2>B. Checking: environments, scope and trust</h2>
+
+<div class="i"><b>B1</b><div><h3>Ports: infer the environment, then generate it <span class="star">start here</span></h3>
+<p>Your suspicion was right: the code mostly says what its environment can do. An event the rules wait for but never request must come from outside. Lassie's lookups go further and name their own answers, in <code>:success-event-type</code> and <code>:not-found-event-type</code>.</p>
+<p>There are three levels, each useful alone:</p>
+<ul>
+<li><strong>Which events:</strong> inferred. The checker can also report "nobody supplies this event", which catches typos.</li>
+<li><strong>Which values:</strong> sampled from Malli schemas, one per branch that the rules' matchers distinguish.</li>
+<li><strong>With memory:</strong> a store stand-in that branches on first ask, then stays consistent. Lassie writes these by hand. Given a <code>next-state</code> function they are nearly mechanical.</li>
+</ul>
+<pre><code>;; sketch
+{:asks  {:find-wallet {:answers #{:wallet-found :wallet-not-found}
+                       :remembers [:member-id]
+                       :next-state `wallet/next-state}}
+ :hears #{:redeem-reward!}
+ :tells #{:reward-redeemed :redemption-rejected}}</code></pre>
+<p class="k"><strong>Prior work:</strong> <a href="#s-close">Colby, Godefroid and Jagadeesan (1998)</a> closed open programs automatically; the <a href="#s-beg">Bandera Environment Generator (2003)</a> added stated assumptions. <strong>Could kill it:</strong> an environment that can do anything reports failures that can't happen, so you need an easy way to say "that never occurs".</p></div></div>
+
+<div class="i"><b>B2</b><div><h3>Tell me where to split</h3>
+<p>Draw a graph of bthreads joined by shared events, then find cuts that few events cross. Weight <em>blocks</em> heavily, because a block needs both sides in step. A waited-for fact can cross a boundary cheaply.</p>
+<p>The output is a proposal: "check these 14 together; the boundary is these 5 events". It could also warn when a split hides a block.</p>
+<p class="k"><strong>Prior work:</strong> the <a href="#s-dec">2011 paper in your context folder</a> lists automatically partitioning behavioral systems as future work. I didn't find a finished answer. <strong>Could kill it:</strong> broad coordinators and loggers touch everything and must be recognized and set aside.</p></div></div>
+
+<div class="i"><b>B3</b><div><h3>Shrink a checked module into one bthread</h3>
+<p>Check Membership once, then replace it with a small summary bthread when checking Purchases. The chart above suggests how small: hundreds of states rather than thousands.</p>
+<p>The important detail is that the summary must keep what the module <em>blocks and requests</em> at its boundary, not only the events it emits. My measurement ignored blocks, so real summaries will be larger.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-learn">learned assumptions for compositional checking</a> (Cobleigh and others, 2003); <a href="#s-prove">composing b-thread proofs with Z3</a> (Harel and others, 2013). <strong>Could kill it:</strong> summaries go stale, so they need to be rebuilt and compared in CI.</p></div></div>
+
+<div class="i"><b>B4</b><div><h3>Take observers out of the state</h3>
+<p>Safety rules and scenario trackers multiply each other's states even though none affects behavior. Build the graph from the rules and environment once, then run each observer over it separately. Costs add up instead of multiplying.</p>
+<p>In Lassie this removes 53% of all states overall, and 97% in the Earning–Membership bridge model (6,667 to 225).</p>
+<p class="k"><strong>Could kill it:</strong> an observer that blocks, or requests an event other rules react to, isn't an observer. Check that first and fall back to today's behavior.</p></div></div>
+
+<div class="i"><b>B5</b><div><h3>Delete each rule and see who notices <span class="tag">prototype ran</span></h3>
+<p>A passing check doesn't say whether the properties are any good. Remove each rule in turn; if the check still passes, that rule is unprotected. This is also a good gate for code written by agents.</p>
+<p>254 runs took about 8 seconds here, using four processes on 32 cores. The only misses were <code>profile-edit-requires-identifiers</code> in two of the four Membership configurations. Neither configuration requires an identifier, so the rule has nothing to do there. A real tool must tell "unprotected" from "not used here".</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-cov">coverage for model checking</a> (Chockler, Kupferman, Vardi); <a href="#s-vac">vacuity detection</a> (Beer and others). <strong>Could kill it:</strong> cost on large models; B4 helps.</p></div></div>
+
+<div class="i"><b>B6</b><div><h3>Track each obligation separately, and allow fairness</h3>
+<p>Today a state is hot if anything is hot. Overlapping work therefore looks stuck forever, even when every obligation is met. Instead ask, for each hot bthread, whether <em>it</em> can stay hot forever.</p>
+<p>Fairness is the companion: "a retry can't fail forever". I confirmed that a simple retry loop is reported as a liveness violation today.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-live">Yaacov, Elyasaf and Weiss (2024)</a> give each b-thread its own acceptance set, in behavioral programming specifically. <strong>Could kill it:</strong> nothing technical. Fairness can hide real bugs, so it should be declared per event.</p></div></div>
+
+<div class="i"><b>B7</b><div><h3>Check two requests at once</h3>
+<p>Lassie's docs say a check of one bprogram can't see two redemptions racing for one balance. Run two copies of the request model against a shared store stand-in that behaves like read committed: another request may commit between your statements.</p>
+<p>The checker would then find missing locks, or show that a lock isn't needed.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-elle">Elle</a> finds isolation anomalies in running databases; this would look for them beforehand. <strong>Could kill it:</strong> state growth. Two copies multiply, so it needs B3 or B4 and a narrow focus.</p></div></div>
+
+<div class="i"><b>B8</b><div><h3>Symbolic checking</h3>
+<p>Explore each bthread alone, translate it to a solver's language, and let the solver handle the combinations.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-bppy">BPpy</a> does this through NuSMV. In its table, a 158,901-state program took 5 seconds symbolically and exceeded an hour in BPjs. But a 30,862-state dining-philosophers model went the other way: 57 seconds in BPjs, over an hour symbolically. <strong>Could kill it:</strong> dynamic spawning, and payloads with unbounded values. Your models are small enough that B3 and B4 should come first.</p></div></div>
+</section>
+
+<section id="c">
+<h2>C. Durable programs</h2>
+
+<div class="i"><b>C1</b><div><h3>The journal is the program</h3>
+<p>Bthreads are deterministic, so the ordered list of selected events determines every bthread's state. Append each selected event to Postgres. To resume, replay it, or load a snapshot and replay the rest.</p>
+<p>Pavlov starts ahead here: scenario state is already a cursor and a value, and every state I sampled in Lassie was plain data.</p>
+<p class="k"><strong>Needs:</strong> A2, plus one rule: random values and clock readings enter as events. <strong>Prior work:</strong> <a href="#s-df">Durable Functions</a> proves record-and-replay equivalent to a simple model; <a href="#s-dbos">DBOS</a> does durable steps as a library on Postgres. <strong>Could kill it:</strong> effects at the edge still happen at least once, so handlers need idempotency keys.</p></div></div>
+
+<div class="i"><b>C2</b><div><h3>Check a deploy against every workflow in flight <span class="star">flagship</span></h3>
+<p>This answers your question about changing bthread logic. Before deploying, replay each live journal through the new code and give a verdict:</p>
+<ul>
+<li><strong>Compatible.</strong> Every recorded event was still possible. Carry on.</li>
+<li><strong>Diverged at event 7.</strong> The new rules would have blocked it. Here is the rule.</li>
+<li><strong>Compatible, but now doomed.</strong> The past is fine, but from here it can deadlock. This uses ADR 011's check from a live state.</li>
+</ul>
+<p>Behavioral programming has an advantage others lack. Adding a rule doesn't change the others, so a new bthread can be replayed alone over the history. Many instances also share a state, so thousands of workflows may need only dozens of checks.</p>
+<p>For those that diverge, choose per rule: keep old instances on the old rule, apply the new rule from now on, or migrate by hand.</p>
+<p class="k"><strong>Prior work:</strong> workflow research calls this the <a href="#s-dyn">dynamic change bug</a> (1995 onward). <a href="#s-temp">Temporal</a> handles it with pinned versions and patches that the developer manages. <strong>Could kill it:</strong> very long histories, or logic hidden in functions that changed without the event types changing.</p></div></div>
+
+<div class="i"><b>C3</b><div><h3>Rules that remember, so nothing has to be fetched</h3>
+<p>This is aimed at Lassie's split between fetching and deciding. Today a rule asks for the wallet, waits, then decides. Instead, let a rule simply wait on the facts it cares about for this member. The runtime feeds it the stored ones first, then the live ones.</p>
+<pre><code>;; sketch: reads as if the program had always been running
+(b/scenario
+  [{:wait-where {:reward-redeemed {:member-id ann :reward-id mug}}}
+   {:block-where {:redemption-accepted {:member-id ann :reward-id mug}}}])
+;; "one mug per member": no lookup, no answer events, no row lock in the rule</code></pre>
+<p>The bids themselves say which stored events to load. The same query then guards the write: commit only if no new matching event has arrived.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-dcb">Dynamic Consistency Boundaries</a> (2024) use one query for both reading and the append check. I found no one deriving that query from rules. <strong>Could kill it:</strong> long histories need snapshots; Lassie must forget members' data, which fights an append-only log; and lists and searches still need views.</p></div></div>
+
+<div class="i"><b>C4</b><div><h3>Bind rules to data</h3>
+<p>A gentler alternative to C3 that keeps your normalized tables. Say "for each member with an unpaid order, run this scenario", and have the runtime start and stop bthreads as rows match.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-cobp">Context-Oriented Behavioral Programming</a> binds b-threads to queries over a shared context. <strong>Could kill it:</strong> the model checker needs a finite version of the data.</p></div></div>
+
+<div class="i"><b>C5</b><div><h3>Time as events</h3>
+<p>Months-long workflows need deadlines. Put <code>:after</code> in the bid, as doc 007 proposes. The runtime stores a timer; the checker treats "deadline passes" as one more thing that can happen, with no clock in the state.</p>
+<p class="k"><strong>Could kill it:</strong> order among several timers matters, so the checker must respect it or it will report impossible runs.</p></div></div>
+</section>
+
+<section id="d">
+<h2>D. Seeing what a program does</h2>
+
+<div class="i"><b>D1</b><div><h3>Ask "why?" and "why not?" <span class="star">quick win</span></h3>
+<p>Pick any event at any point and get an answer. The bids already contain it.</p>
+<pre><code>Why not :redemption-accepted?
+  requested by  redemption-is-accepted          (priority -10)
+  BLOCKED by    redemption-needs-wallet-and-reward
+    until       :wallet-and-reward-found or -not-found
+    which       only the store supplies; asked 1 event ago</code></pre>
+<p>Looking backwards, slice a 30-step path down to the few events and rules that caused its end.</p>
+<p class="k"><strong>Prior work:</strong> the <a href="#s-why">Whyline</a> let programmers ask exactly these questions, with large reported speedups; <a href="#s-tv">TraceVis</a> showed b-thread causes in 2011; <a href="#s-cause">Beer and others</a> mark the causes in a counterexample. <strong>Could kill it:</strong> long answers; show one level at a time.</p></div></div>
+
+<div class="i"><b>D2</b><div><h3>A map with zoom levels</h3>
+<p>The explorer shows one path. A map would show the whole program at the level of public events, and let you open any arrow to see what happens inside it. Merging states that behave alike is what makes the map readable.</p>
+<p>Even 287 places is too many to read, so it also needs grouping by a chosen question, such as "by redemption outcome".</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-vis">Pretorius and van Wijk (2006)</a> cluster large state graphs by chosen attributes. <strong>Could kill it:</strong> a hairball. Test it on Redemption before building it out.</p></div></div>
+
+<div class="i"><b>D3</b><div><h3>Behavioral diff for pull requests <span class="star">quick win</span></h3>
+<p>Compare the state graphs before and after a change, on public events only, and say what changed in words:</p>
+<pre><code>+ now possible:   reward-deactivated → redemption-accepted
+- now impossible: redemption-rejected (:per-member-limit-exceeded)
+= unchanged:      41 of 43 outcomes</code></pre>
+<p>Product owners can review it and agents can be held to it. "No behavioral change" becomes a testable claim about a refactoring.</p>
+<p class="k"><strong>Prior work:</strong> equivalence checking is textbook material; I didn't find it packaged as a pull-request review. <strong>Could kill it:</strong> renamed events look like large changes.</p></div></div>
+
+<div class="i"><b>D4</b><div><h3>Tell the story as a chart</h3>
+<p>Turn any path into a Live Sequence Chart that shows only the rules that mattered (using D1's slice). You already have <code>lsc-alpha</code> and a playground to show it in.</p>
+<p class="k"><strong>Could kill it:</strong> bthreads aren't always actors, so choosing the chart's lifelines needs a hint, or B1's ports.</p></div></div>
+
+<div class="i"><b>D5</b><div><h3>Production on the map</h3>
+<p>Replay journals onto the graph. You see which paths customers take, where they stop, and which checked behavior never happens. An event that leaves the map means the model's assumptions are wrong.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-tla">trace validation against TLA+</a> found mismatches in every system its authors tried; <a href="#s-conf">conformance checking</a> does this for business processes. <strong>Could kill it:</strong> real IDs and amounts must be mapped to the model's placeholders. That mapping is the real work.</p></div></div>
+</section>
+
+<section id="e">
+<h2>E. Decision models and statistics</h2>
+<p>Jev (TypeSafe, September 2026) takes a state and typed questions, and returns probabilities instead of prose. If that is a new primitive, behavioral programming may be its natural host: rules say what <em>may</em> happen, and judgement picks what <em>should</em>.</p>
+
+<div class="i"><b>E1</b><div><h3>Choose only among legal events <span class="star">flagship</span></h3>
+<p>At each step, Pavlov already computes the events that are requested and not blocked. That is precisely a decision model's closed list of choices. Since 5.3 the event selector is pluggable, so a model can be the tie-breaker among events of equal priority.</p>
+<p>The model checker already explores <em>every</em> event the selector could pick. So whatever the check proves holds however badly the model chooses, within what was modeled.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-shield">shielding</a> limits a learning agent to safe actions; <a href="#s-drl">scenario-assisted reinforcement learning</a> does it with b-threads; <a href="#s-agentspec">AgentSpec</a> uses hand-written runtime rules for LLM agents. <strong>Could kill it:</strong> the model is forced to choose from the list even when nothing fits, so always include "ask a person". The vendor claims 70–500 ms per call, too slow for every step; use it only where a bid asks for it.</p></div></div>
+
+<div class="i"><b>E2</b><div><h3>Judgement as a guard</h3>
+<p>A bthread blocks <code>:refund-issued</code> until a model is at least 95% sure the photo shows damage. Fuzzy conditions become ordinary blocks, and combine with hard rules without either knowing of the other.</p>
+<p class="k"><strong>Could kill it:</strong> thresholds chosen by feel, which E3 and E4 address.</p></div></div>
+
+<div class="i"><b>E3</b><div><h3>Put numbers on the graph</h3>
+<p>Label the model's branches with measured error rates, then ask: how often will we wrongly decline a customer? How many cases reach a person? Sweep the threshold and choose the trade-off on purpose.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-bppy">BPpy</a> adds a <code>choice</code> with probabilities and analyzes it with PRISM and <a href="#s-storm">Storm</a>. Graphs the size of yours could be solved without either. <strong>Could kill it:</strong> errors that aren't independent. A model that misreads a customer once will probably do so again.</p></div></div>
+
+<div class="i"><b>E4</b><div><h3>Know when to ask a person</h3>
+<p>Calibrate on past cases, so that the model returns a <em>set</em> of plausible answers that contains the right one, say, 95% of the time. One answer: proceed. Several: block and ask.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-know">KnowNo</a> does this for robots with conformal prediction. <strong>Could kill it:</strong> the guarantee holds only while new cases resemble the calibration cases. Independent evidence on Jev's calibration is still thin.</p></div></div>
+
+<div class="i"><b>E5</b><div><h3>Learn rules from history</h3>
+<p>Mine journals for patterns that always held, such as "a refund always follows an approval", and offer each as a safety rule to accept or reject. The rejected ones are interesting too: they are accidents you were relying on.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-syn">Synoptic</a> infers models from logs by mining such invariants. <strong>Could kill it:</strong> too many trivial patterns. Rank by which ones the current model allows to break.</p></div></div>
+</section>
+
+<section id="f">
+<h2>F. Across networks</h2>
+<p>The 2011 paper's answer is the <em>b-node</em>: a group of bthreads in full lockstep, sending other groups external events between super-steps. Pavlov's external-event priority already implements that receiving side.</p>
+
+<div class="i"><b>F1</b><div><h3>Modules become nodes</h3>
+<p>With ports (B1), a module's <code>:hears</code> and <code>:tells</code> are its network interface. Run two modules in one process or on two machines with the same rules. Check them together with a channel that may delay, repeat, reorder or lose messages.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-dec">Harel and others (2011)</a>; <a href="#s-ldfi">lineage-driven fault injection</a> for choosing which failures to try. <strong>Could kill it:</strong> state growth from the channel; bound the number of faults.</p></div></div>
+
+<div class="i"><b>F2</b><div><h3>A coordination report</h3>
+<p>The hard part of distribution is blocking. If no remote rule ever blocks an event, a node can select it alone. If one might, the node must ask. The state graph can sort every event into those two lists, and name the rule responsible.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-relax">Harel, Kantor and Katz (2013)</a> select events early when waiting couldn't change the outcome, and sketch a distributed version; the <a href="#s-calm">CALM theorem</a> ties coordination to non-monotonic logic, and a block looks like exactly that (my reading, not theirs). <strong>Could kill it:</strong> perhaps everything important turns out to need coordination. That would still be worth knowing.</p></div></div>
+
+<div class="i"><b>F3</b><div><h3>Blocks with a lease <span class="tag">speculative</span></h3>
+<p>To block across a network, hold a lease: "no shipping for this order for 30 seconds, renewable". If the holder dies, the block expires and a named event says so. The checker treats expiry as one more possible event.</p>
+<p class="k"><strong>Could kill it:</strong> a safety rule that can expire isn't a safety rule. Allow leases only for blocks marked as preferences.</p></div></div>
+
+<div class="i"><b>F4</b><div><h3>One program for browser and server</h3>
+<p>Write and check a pavlov-web feature as a single program, mark where each bthread lives, and have tooling derive the two halves and the messages between them.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-mpst">multiparty session types and choreographies</a> derive each party's part from a global description. <strong>Could kill it:</strong> the browser is untrusted, so the server must recheck anything it relies on. The tool can list what.</p></div></div>
+</section>
+
+<section id="g">
+<h2>G. Writing programs differently</h2>
+<p>You asked what a research-grade scenario environment is. In short: in Harel's Play-Engine you <em>demonstrate</em> behavior on a mock interface ("play-in"), and the tool turns the demonstration into rules that run ("play-out"). His later <a href="#s-wise">Wise Computing</a> proposal adds a tool that notices surprising behavior and brings it up unprompted.</p>
+
+<div class="i"><b>G1</b><div><h3>Play-in, using the explorer</h3>
+<p>A product owner walks to a situation and clicks "this must never happen", "this must stay possible" or "something should happen here". The first becomes a safety bthread, the second a possibility check, the third a failing check for a developer or an agent.</p>
+<p class="k"><strong>Prior work:</strong> the Play-Engine; <a href="#s-nl">Gordon and Harel (2009)</a> generated charts from structured English. <strong>Could kill it:</strong> generalizing. Does "this must never happen" mean this member or any member? The tool must ask.</p></div></div>
+
+<div class="i"><b>G2</b><div><h3>Agents that add one rule at a time</h3>
+<p>Append-only programming suits coding agents. The agent proposes one bthread, the checker returns a counterexample, and it tries again. Accept only if the check passes, the behavioral diff (D3) shows just the intended change, and deleting the new rule is noticed (B5).</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-llm">Berzack and Katz (2025)</a> had LLMs write one b-thread at a time, reviewed and checked, in a single case study. The two extra gates would be new. <strong>Could kill it:</strong> agents patching symptoms until nobody can follow the rules. Ask periodically which rules can be merged.</p></div></div>
+
+<div class="i"><b>G3</b><div><h3>Repairs without a language model</h3>
+<p>From a counterexample, compute the smallest set of blocks that cuts every bad path but keeps every wanted scenario. Offer it as a bthread for a person to name and explain.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-repair">Harel, Katz, Marron and Weiss (2014)</a> do this for safety and liveness. <strong>Could kill it:</strong> correct patches that make no business sense.</p></div></div>
+
+<div class="i"><b>G4</b><div><h3>Look before you leap</h3>
+<p>When several events are possible, search ahead and avoid any that lead to a dead end the environment could force. Fewer rules need writing, because the runtime avoids the corners.</p>
+<p class="k"><strong>Prior work:</strong> <a href="#s-smart">Smart play-out (2002)</a> uses model checking to find a good super-step. <strong>Could kill it:</strong> behavior nobody can predict from the rules. I would use it at design time, to <em>suggest</em> the missing rule.</p></div></div>
+</section>
+
+<section id="h">
+<h2>H. Wild cards</h2>
+
+<div class="i"><b>H1</b><div><h3>Programs that explain themselves to customers</h3>
+<p>"Why was I declined, and what would change that?" is D1 pointed at the end user. The blocking rule is the reason. The nearest path to success is the advice: "with 40 more points, this would go through".</p>
+<p class="k"><strong>Could kill it:</strong> some reasons, such as fraud checks, must not be disclosed. Rules need a "may be told to" mark.</p></div></div>
+
+<div class="i"><b>H2</b><div><h3>Work ahead of the customer</h3>
+<p>The graph shows which lookups can come next, and journals show how likely each is. Start the likely reads early. Only events declared as pure reads qualify.</p>
+<p class="k"><strong>Could kill it:</strong> stale answers, so they must be rechecked at commit, as C3 does.</p></div></div>
+
+<div class="i"><b>H3</b><div><h3>Agents that rewrite themselves, safely</h3>
+<p>This is the first idea in pavlov-ai's own brainstorm. An agent writes itself a new bthread as data (A1); the live program is checked from its current state with that rule added (ADR 011); it joins only if the check passes. A fixed set of rules can't be removed or edited by the agent.</p>
+<p class="k"><strong>Could kill it:</strong> evaluating code written by a model. Restrict it to the step language (A3), which has no side effects.</p></div></div>
+</section>
+
+<section>
+<h2>How your pain points map</h2>
+<div class="t"><table>
+<thead><tr><th>What hurts</th><th>First</th><th>Then</th></tr></thead>
+<tbody>
+<tr><td>Hard to tell what a bprogram is doing</td><td>D1, D3</td><td>D2, D4, D5</td></tr>
+<tr><td>Storage splits up the logic</td><td>C3 as an experiment on one rule</td><td>C4 if C3 doesn't suit</td></tr>
+<tr><td>Changing the logic of durable programs</td><td>A2, C1</td><td>C2</td></tr>
+<tr><td>Deciding what goes in a model check</td><td>B4, B2</td><td>B3, B7</td></tr>
+<tr><td>Environment bthreads are a hassle</td><td>B1</td><td>E3, F1</td></tr>
+</tbody></table></div>
+<h3>If future.md is revised</h3>
+<ul>
+<li>Its first gap, priority mismatch, is mostly fixed in 5.3. Authors must still wrap environment stubs by hand; ports (B1) could do that.</li>
+<li>Its second and third gaps, flattened hotness and missing fairness, are still real. I reproduced both.</li>
+</ul>
+</section>
+
+<section id="src">
+<h2>Sources</h2>
+<p>I read the paper marked ● in full and the one marked ◐ in part. For the rest I relied on abstracts, documentation pages or search summaries, so check them before building on a detail.</p>
+<ul>
+<li id="s-dec">● Harel, Marron, Wiener, Weiss. <em>Behavioral Programming, Decentralized Control, and Multiple Time Scales</em>, 2011. In <code>context/</code>. <a href="https://doi.org/10.1145/2095050.2095079">DOI</a></li>
+<li id="s-bppy">◐ Yaacov, Weiss, Ashrov, Katz, Zisser. <em>Exploring and Evaluating Interplays of BPpy with Deep Reinforcement Learning and Formal Methods</em>, 2025. <a href="https://arxiv.org/abs/2501.15480">arXiv</a></li>
+<li id="s-live">Yaacov, Elyasaf, Weiss. <em>Keeping Behavioral Programs Alive</em>, RE 2024. <a href="https://arxiv.org/abs/2404.01858">arXiv</a></li>
+<li id="s-relax">Harel, Kantor, Katz. <em>Relaxing Synchronization Constraints in Behavioral Programs</em>, LPAR 2013. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/Relaxing%20synchronization.pdf">PDF</a></li>
+<li id="s-comp">Katz, Marron, Sadon, Weiss. <em>On-the-Fly Construction of Composite Events in Scenario-Based Modeling Using Constraint Solvers</em>, 2019. <a href="https://arxiv.org/abs/1909.00408">arXiv</a></li>
+<li id="s-prove">Harel, Kantor, Katz, Marron, Mizrahi, Weiss. <em>On Composing and Proving the Correctness of Reactive Behavior</em>, 2013. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/Composing%20and%20Proving.pdf">PDF</a></li>
+<li id="s-repair">Harel, Katz, Marron, Weiss. <em>Non-Intrusive Repair of Safety and Liveness Violations in Reactive Programs</em>, 2014. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/Repair%20of%20reactive%20progs.pdf">PDF</a></li>
+<li id="s-cobp">Elyasaf. <em>Context-Oriented Behavioral Programming</em>, 2020. <a href="https://arxiv.org/abs/2005.02373">arXiv</a></li>
+<li id="s-llm">Berzack, Katz. <em>On Integrating Large Language Models and Scenario-Based Programming for Improving Software Reliability</em>, 2025. <a href="https://arxiv.org/abs/2509.09194">arXiv</a></li>
+<li id="s-drl">Yerushalmi, Amir, Elyasaf, Harel, Katz, Marron. <em>Scenario-Assisted Deep Reinforcement Learning</em>, 2022. <a href="https://arxiv.org/abs/2202.04337">arXiv</a></li>
+<li id="s-smart">Harel, Kugler, Marelly, Pnueli. <em>Smart Play-Out of Behavioral Requirements</em>, FMCAD 2002. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/FMCAD02.pdf">PDF</a></li>
+<li id="s-nl">Gordon, Harel. <em>Generating Executable Scenarios from Natural Language</em>, 2009. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/NLToLSCs_Cicling09_final.pdf">PDF</a></li>
+<li id="s-wise">Harel, Katz, Marelly, Marron. <em>Wise Computing</em>, 2015 and 2018. <a href="https://arxiv.org/abs/1501.05924">arXiv</a></li>
+<li id="s-tv">Eitan, Gordon, Harel, Marron, Weiss. <em>On Visualization and Comprehension of Scenario-Based Programs</em>, ICPC 2011. <a href="https://weizmann.ac.il/math/harel/sites/math.harel/files/users/user56/Visualization%20of%20%20BPJ.pdf">PDF</a></li>
+<li>In industry: Bar-Sinai, Elyasaf, Weiss, Weiss. <em>Provengo</em>, a testing product built on behavioral programming, ASE 2023. <a href="https://arxiv.org/abs/2308.15938">arXiv</a></li>
+<li id="s-close">Colby, Godefroid, Jagadeesan. <em>Automatically Closing Open Reactive Programs</em>, PLDI 1998. <a href="https://patricegodefroid.github.io/public_psfiles/pldi98.pdf">PDF</a></li>
+<li id="s-beg">Tkachuk, Dwyer, Păsăreanu. <em>Automated Environment Generation for Software Model Checking</em>, ASE 2003. <a href="https://ntrs.nasa.gov/api/citations/20030107450/downloads/20030107450.pdf">PDF</a></li>
+<li id="s-learn">Cobleigh, Giannakopoulou, Păsăreanu. <em>Learning Assumptions for Compositional Verification</em>, 2003. <a href="https://doi.org/10.1007/3-540-36577-x_24">DOI</a></li>
+<li id="s-cov">Chockler, Kupferman, Vardi. <em>Coverage Metrics for Formal Verification</em>, 2003. <a href="https://link.springer.com/chapter/10.1007/978-3-540-39724-3_11">Springer</a></li>
+<li id="s-vac">Beer, Ben-David, Eisner, Rodeh. <em>Efficient Detection of Vacuity in Temporal Model Checking</em>, 2001. <a href="https://researcher.ibm.com/publications/efficient-detection-of-vacuity-in-temporal-model-checking">IBM</a></li>
+<li id="s-cause">Beer, Ben-David, Chockler, Orni, Trefler. <em>Explaining Counterexamples Using Causality</em>, 2012. <a href="https://doi.org/10.1007/s10703-011-0132-2">DOI</a></li>
+<li id="s-sfa">D'Antoni, Veanes. <em>The Power of Symbolic Automata and Transducers</em>, CAV 2017. <a href="https://link.springer.com/chapter/10.1007/978-3-319-63387-9_3">Springer</a></li>
+<li id="s-elle">Kingsbury, Alvaro. <em>Elle: Inferring Isolation Anomalies from Experimental Observations</em>, 2020. <a href="https://arxiv.org/abs/2003.10554">arXiv</a></li>
+<li id="s-df">Burckhardt and others. <em>Durable Functions: Semantics for Stateful Serverless</em>, OOPSLA 2021. <a href="https://microsoft.com/en-us/research/uploads/prod/2021/10/DF-Semantics-Final.pdf">PDF</a></li>
+<li id="s-dbos">DBOS Transact. <a href="https://github.com/dbos-inc/dbos-transact-py">Repository</a></li>
+<li id="s-temp">Temporal worker versioning. <a href="https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning">Docs</a></li>
+<li id="s-dyn">Ellis, Keddara, Rozenberg. <em>Dynamic Change Within Workflow Systems</em>, 1995 (<a href="https://pubs.dbs.uni-leipzig.de/se/files/Ellis1995Dynamicchangewithinworkflowsystems.pdf">PDF</a>); van der Aalst. <em>Exterminating the Dynamic Change Bug</em>, 2001 (<a href="https://typeset.io/pdf/exterminating-the-dynamic-change-bug-a-concrete-approach-to-1rvi44vue2.pdf">PDF</a>)</li>
+<li id="s-dcb">Dynamic Consistency Boundary. <a href="https://www.axoniq.io/concepts/dynamic-consistency-boundary">AxonIQ</a>, <a href="https://eventsourcing.readthedocs.io/en/stable/topics/dcb.html">Python eventsourcing</a></li>
+<li id="s-why">Ko, Myers. <em>Designing the Whyline</em>, 2004, and <em>Debugging Reinvented</em>, 2008. <a href="https://faculty.washington.edu/ajko/papers/Ko2008JavaWhyline.pdf">PDF</a></li>
+<li id="s-vis">Pretorius, van Wijk. <em>Visual Analysis of Multivariate State Transition Graphs</em>, 2006. <a href="https://research.tue.nl/en/publications/visual-analysis-of-multivariate-state-transition-graphs/">TU/e</a></li>
+<li id="s-tla">Cirstea, Kuppe, Loillier, Merz. <em>Validating Traces of Distributed Programs Against TLA+ Specifications</em>, 2024. <a href="https://arxiv.org/abs/2404.16075">arXiv</a></li>
+<li id="s-conf">Conformance checking, literature review, 2020. <a href="https://arxiv.org/abs/2007.10903">arXiv</a></li>
+<li id="s-syn">Beschastnikh, Brun, Schneider, Sloan, Ernst. <em>Leveraging Existing Instrumentation to Automatically Infer Invariant-Constrained Models</em>, 2011. <a href="https://homes.cs.washington.edu/~mernst/pubs/synoptic-fse2011-abstract.html">Abstract</a></li>
+<li id="s-shield">Alshiekh and others. <em>Safe Reinforcement Learning via Shielding</em>, 2017. <a href="https://arxiv.org/abs/1708.08611">arXiv</a></li>
+<li id="s-agentspec">Wang, Poskitt, Sun. <em>AgentSpec</em>, 2025. <a href="https://arxiv.org/abs/2503.18666">arXiv</a></li>
+<li id="s-know">Ren and others. <em>Robots That Ask for Help</em>, CoRL 2023. <a href="https://arxiv.org/abs/2307.01928">arXiv</a></li>
+<li id="s-storm">Storm probabilistic model checker. <a href="https://arxiv.org/abs/2002.07080">arXiv</a></li>
+<li id="s-calm">Hellerstein, Alvaro. <em>Keeping CALM</em>, 2019. <a href="https://arxiv.org/abs/1901.01930">arXiv</a></li>
+<li id="s-ldfi">Alvaro, Rosen, Hellerstein. <em>Lineage-Driven Fault Injection</em>, SIGMOD 2015. <a href="https://blog.acolyer.org/2015/03/26/lineage-driven-fault-injection/">Summary</a></li>
+<li id="s-mpst">Carbone, Montesi. <em>Deadlock-Freedom-by-Design</em>, POPL 2013. <a href="https://hal.archives-ouvertes.fr/hal-00909320">HAL</a></li>
+<li>Jev: <a href="https://www.hyperstack.cloud/technical-resources/tutorials/jev-inside-typesafe-ais-first-system-one-decision-model">Hyperstack's overview</a> (the source for the latency claim); <a href="https://arxiv.org/abs/2610.17205"><em>Releasing the Inner Jev</em></a>, whose authors report open models matching or beating it on their own benchmark</li>
+</ul>
+</section>
+</main>
+<footer><div class="w">Code samples marked "sketch" are illustrations, not proposed APIs.</div></footer>
+</body>
+</html>
