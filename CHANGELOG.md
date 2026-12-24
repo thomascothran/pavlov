@@ -5,6 +5,12 @@ commit count at release time. All modules share the same version.
 
 ## 5.3 (unreleased)
 
+### `pavlov-web` has moved
+
+`tech.thomascothran/pavlov-web` and its examples now live in
+[pavlov-web](https://github.com/thomascothran/pavlov-web), which releases from
+`5.4` onward. The artifact name and namespaces are unchanged.
+
 ### Breaking change: runtime error events are no longer terminal
 
 Previously, Pavlov's runtime error events — `:pavlov/unhandled-step-fn-error`,

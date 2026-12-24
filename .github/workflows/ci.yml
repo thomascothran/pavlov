@@ -32,8 +32,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-      - run: npm ci
       # Shadow's :autorun does not propagate the Node test process exit code.
       - run: >-
           clojure -M:dev:test -m shadow.cljs.devtools.cli compile test
@@ -54,33 +52,3 @@ jobs:
           cache-dependency-path: modules/pavlov/package-lock.json
       - run: npm ci
       - run: npm run test:squint
-
-  pavlov-web-squint:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: modules/pavlov-web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: modules/pavlov-web/package-lock.json
-      - run: npm ci
-      - run: npm run test:squint
-
-  squint-browser-build:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: examples/web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: examples/web/package-lock.json
-      - run: npm ci
-      - run: npm run build:squint

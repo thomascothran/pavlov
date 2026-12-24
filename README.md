@@ -27,7 +27,7 @@ Differences from existing behavioral programming libraries:
 | core   | stable   | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov.svg)](https://clojars.org/tech.thomascothran/pavlov) |
 | devtools | beta | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov-devtools.svg)](https://clojars.org/tech.thomascothran/pavlov-devtools) |
 | skills | pre-alpha | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov-skills.svg)](https://clojars.org/tech.thomascothran/pavlov-skills) |
-| web | pre-alpha | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov-web.svg)](https://clojars.org/tech.thomascothran/pavlov-web) |
+| [web](https://github.com/thomascothran/pavlov-web) | pre-alpha | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov-web.svg)](https://clojars.org/tech.thomascothran/pavlov-web) |
 | explorer | pre-alpha | [![Clojars Project](https://img.shields.io/clojars/v/tech.thomascothran/pavlov-explorer.svg)](https://clojars.org/tech.thomascothran/pavlov-explorer) |
 
 
@@ -516,7 +516,7 @@ Here is an example of how the tap subscriber can be used with [portal](https://g
 
 ## Experimental Squint support
 
-Pavlov core and the browser-facing parts of Pavlov Web can be compiled with
+Pavlov core can be compiled with
 [Squint](https://github.com/squint-cljs/squint). The implementation and tests
 are shared with full ClojureScript; Squint-specific files only configure test
 and ESM entrypoints.
@@ -524,24 +524,18 @@ and ESM entrypoints.
 ```bash
 cd modules/pavlov
 npm ci && npm run test:squint
-
-cd ../pavlov-web
-npm ci && npm run test:squint
-
-cd ../../examples/web
-npm ci && npm run build:squint
 ```
 
-The example server exposes the Squint bundle at `/browser-only-squint` and
-`/game-of-life-squint`; the original Shadow CLJS pages remain at
-`/browser-only` and `/game-of-life`. Squint consumes Pavlov source roots rather
-than Clojars JARs. A consuming monorepo can configure paths directly:
+Squint consumes Pavlov source roots rather than Clojars JARs. A consuming
+project can configure paths directly:
 
 ```clojure
 {:paths ["src"
-         "../pavlov/modules/pavlov/src"
-         "../pavlov/modules/pavlov-web/src"]}
+         "../pavlov/modules/pavlov/src"]}
 ```
+
+Web support, including its Squint build, lives in
+[pavlov-web](https://github.com/thomascothran/pavlov-web).
 
 Support remains experimental and currently inherits Pavlov core's primitive
 string/keyword bthread-name and event-type profile. Collection-valued names or

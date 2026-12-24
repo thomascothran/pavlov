@@ -1,6 +1,5 @@
 (ns dev
-  (:require [pavlov-web-example.app :as web-app]
-            [portal.api :as portal]
+  (:require [portal.api :as portal]
             [cljs.repl.browser :as b]
             [cider.piggieback :as p]
             [nrepl.server :as nrepl]
@@ -32,18 +31,7 @@
 (defn shadow-go!
   []
   (server/start!)
-  (shadow/watch :test)
-  (shadow/watch :web-browser-only))
-
-(defn watch-web-browser-only!
-  []
-  (server/start!)
-  (shadow/watch :web-browser-only))
-
-(defn web-browser-only!
-  [& _]
-  (web-app/start! {:hot-reload true})
-  (watch-web-browser-only!))
+  (shadow/watch :test))
 
 (comment
   (shadow/repl :test))
@@ -52,7 +40,6 @@
   [& _]
   (start-nrepl!)
   (shadow-go!)
-  (web-browser-only!)
   @(promise))
 
 (defn explorer-demo!
