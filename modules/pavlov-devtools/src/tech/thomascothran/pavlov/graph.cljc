@@ -48,7 +48,7 @@
 ;; state carries a snapshot of the bthread states (`saved`) that is restored
 ;; before stepping from it.
 
-(defn- save-bthread-states
+(defn ^:no-doc save-bthread-states
   [name->bthread]
   (persistent!
    (reduce-kv (fn [saved bthread-name bthread]
@@ -56,7 +56,7 @@
               (transient {})
               name->bthread)))
 
-(defn- restore-bthread-states!
+(defn ^:no-doc restore-bthread-states!
   ([name->bthread saved]
    (run! (fn [[bthread-name bthread]]
            (when (contains? saved bthread-name)
@@ -86,14 +86,40 @@
                      bid)))
     bthread->bid))
 
-(defn- state-key
+(defn ^:no-doc state-key
   "Identity of an explored state: whether it was entered by a terminal event,
-  the bthread snapshots, the current bids, and any reused-instance error."
+  the bthread snapshots, the current bids, any reused-instance error, and the
+  instance keys, if `with-instance-keys` added them."
   [bp-state saved]
   [(get (:last-event bp-state) :terminal)
    saved
    (state-key-bids (:bthread->bid bp-state))
-   (spawn/error bp-state)])
+   (spawn/error bp-state)
+   (::instance-keys bp-state)])
+
+(defn ^:no-doc with-instance-keys
+  "Add a map of bthread name to `(instance-key bthread)` to `bp-state`, so that
+  `state-key` tells apart bthreads that differ in more than their snapshots.
+  Only computes the keys of instances that `prev-bp-state` does not have.
+  Returns `bp-state` unchanged if `instance-key` is nil."
+  [bp-state prev-bp-state instance-key]
+  (let [prev (:name->bthread prev-bp-state)
+        current (:name->bthread bp-state)]
+    (cond
+      (nil? instance-key) bp-state
+      (identical? prev current) bp-state
+      :else
+      (let [prev-keys (::instance-keys prev-bp-state)]
+        (assoc bp-state ::instance-keys
+               (persistent!
+                (reduce-kv
+                 (fn [m bthread-name bthread]
+                   (let [k (if (identical? bthread (get prev bthread-name))
+                             (get prev-keys bthread-name)
+                             (instance-key bthread))]
+                     (if (nil? k) m (assoc! m bthread-name k))))
+                 (transient {})
+                 current)))))))
 
 (defn- ->node-value
   "Node payload. Excludes path-dependent and non-serializable fields such as
@@ -118,7 +144,7 @@
 
   A step that reuses a bthread instance leads to a state marked with the
   error; see `tech.thomascothran.pavlov.search.spawn`."
-  [registry bp-state saved]
+  [registry instance-key bp-state saved]
   (cond
     (spawn/error bp-state)
     (let [[e next-bp-state] (spawn/error-successor bp-state)]
@@ -143,6 +169,8 @@
                 next-bp-state (spawn/mark next-bp-state
                                           (spawn/step-error! registry bp-state
                                                              woken next-bp-state))
+                next-bp-state (with-instance-keys next-bp-state bp-state
+                                instance-key)
                 [next-saved dirty]
                 (if (identical? name->bthread (:name->bthread next-bp-state))
                   [(reduce (fn [m bthread-name]
@@ -184,6 +212,11 @@
 
   Options:
     :max-nodes - Maximum nodes to explore before stopping (default: 1,000)
+    :instance-key - (fn [bthread] value). States whose bthreads differ in this
+      value are not merged. Without it, spawned bthreads that captured
+      different values, but are at the same step with the same bid, are taken
+      to be the same. On the JVM, use
+      `tech.thomascothran.pavlov.model.check.instance-key/instance-key`.
 
   Example:
     (->lts {:a bthread-a :b bthread-b})
@@ -192,7 +225,7 @@
     (->lts bthreads {:max-nodes 100})
     ;; => {:root root-id :nodes {...} :edges [...] :truncated true}"
   ([bthreads] (->lts bthreads {:max-nodes 100}))
-  ([bthreads {:keys [max-nodes event-matcher] :as _opts}]
+  ([bthreads {:keys [max-nodes event-matcher instance-key] :as _opts}]
    ;; Breadth-first search that deduplicates states when they are discovered.
    ;; Node ids are dense and assigned in discovery order. A node's payload is
    ;; rewritten each time the node is reached, so the last path to reach it
@@ -204,6 +237,7 @@
                                   {:event-matcher event-matcher}))
          root-state (spawn/mark root-state
                                 (spawn/init-error! registry bthreads root-state))
+         root-state (with-instance-keys root-state nil instance-key)
          root-saved (save-bthread-states (:name->bthread root-state))
          !ids (volatile! (transient {}))
          id-of (fn [k] (get @!ids k))
@@ -228,7 +262,7 @@
            (result nodes edges true)
            (let [nodes (assoc! nodes id (->node-value bp-state saved))
                  queue (pop queue)
-                 succs (successors registry bp-state saved)]
+                 succs (successors registry instance-key bp-state saved)]
              (if (over-limit? nodes)
                ;; This node reached the limit, so it is not expanded. The
                ;; result is truncated if anything is left unexplored.

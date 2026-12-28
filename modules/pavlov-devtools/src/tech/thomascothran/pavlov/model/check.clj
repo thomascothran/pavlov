@@ -37,6 +37,7 @@
   | `:possible-where` | coll | nil | Collection of `[event-type matcher]` clauses that must each match at least one reachable event |
   | `:event-matcher` | EventMatcher | nil | Optional `tech.thomascothran.pavlov.event.match.proto/EventMatcher` |
   | `:max-nodes` | int | nil | Limit state space exploration |
+  | `:safety-mode` | keyword | `:composed` | `:composed` explores safety bthreads as part of the program; `:monitored` runs them over the finished LTS |
 
   ### Return Values
 
@@ -220,6 +221,44 @@
   ;;    if violations found before truncation
   ```
 
+  ### Monitored safety bthreads
+
+  By default, safety bthreads are part of the explored program, so each one is
+  stepped on every edge and its states multiply the program's states. With
+  `:safety-mode :monitored`, the LTS is built without them, and each is then
+  run over it separately:
+
+  ```clojure
+  (check/check
+    {:bthreads {...}
+     :safety-bthreads {...}
+     :safety-mode :monitored})
+  ```
+
+  The safety bthreads must be passive: they may wait, be hot, spawn, and
+  request `:invariant-violated` events. If one blocks or requests anything
+  else, `check` throws. Results differ from `:composed` in these ways:
+
+  - A violation is reported as soon as it is requested. In `:composed`, a
+    violation requested by a *spawned* safety bthread has priority `0` and can
+    be starved by higher-priority bids.
+  - A violation that the program's terminal event causes is reported. In
+    `:composed`, nothing is selected after a terminal event, so it is missed.
+  - A `:terminal` violation ends its safety bthread, not the program, so
+    failures after it are reported too.
+  - Spawned bthreads that captured different values are different states. In
+    `:composed`, they are merged when they are at the same step with the same
+    bid, so some of the program's behavior can go unexplored. See
+    `tech.thomascothran.pavlov.model.check.instance-key`.
+  - Safety bthreads do not see each other's events, and the program does not
+    see theirs.
+  - Hot states of different safety bthreads are not combined. A cycle in which
+    each safety bthread cools down at some point is not a violation, even if
+    one of them is hot in every state.
+  - `:max-nodes` limits the LTS, and each safety bthread's run over it.
+
+  See `tech.thomascothran.pavlov.model.check.monitor`.
+
   ## Best practices
 
   Model checks are dissimilar to traditional unit tests in the sense that you will have *one*
@@ -257,8 +296,10 @@
             [tech.thomascothran.pavlov.event.match.internal :as match-internal]
             [tech.thomascothran.pavlov.graph :as graph]
             [tech.thomascothran.pavlov.graph.algo :as algo]
+            [tech.thomascothran.pavlov.model.check.instance-key :refer [interning-instance-key]]
             [tech.thomascothran.pavlov.model.check.livelock :as livelock]
-            [tech.thomascothran.pavlov.model.check.liveness :as liveness]))
+            [tech.thomascothran.pavlov.model.check.liveness :as liveness]
+            [tech.thomascothran.pavlov.model.check.monitor :as monitor]))
 
 (defn- validate-disjoint-bthreads!
   [categories]
@@ -420,6 +461,12 @@
                        {:request #{:c}}])})
       (find-impossible-events {:possible #{:d}})))
 
+(defn- validate-safety-mode!
+  [safety-mode]
+  (when-not (contains? #{nil :composed :monitored} safety-mode)
+    (throw (ex-info ":safety-mode must be :composed or :monitored"
+                    {:safety-mode safety-mode}))))
+
 (defn check
   "Model check a behavioral program for safety violations.
 
@@ -444,6 +491,9 @@
     :event-matcher (optional) - custom EventMatcher implementation passed to
       graph/->lts and :possible-where evaluation
     :max-nodes - maximum nodes to explore (optional)
+    :safety-mode - :composed (default) explores :safety-bthreads as part of
+      the program; :monitored runs them over an LTS built without them. See
+      `Monitored safety bthreads` in the namespace docs.
 
   Returns:
   - nil if no violations found
@@ -457,21 +507,43 @@
      :truncated true}  ;; optional flag when max-nodes exceeded"
   [config]
   (validate-possible-where! (:possible-where config) (:event-matcher config))
-  (let [all-bthreads (assemble-bthreads config)
+  (validate-safety-mode! (:safety-mode config))
+  (let [monitored? (= :monitored (:safety-mode config))
+        ;; Assembled even when monitored, for its validation
+        all-bthreads (assemble-bthreads config)
+        program-bthreads (if monitored?
+                           (assemble-bthreads (dissoc config :safety-bthreads))
+                           all-bthreads)
         ;; Build LTS graph
         lts-opts (cond-> {}
                    (:max-nodes config) (assoc :max-nodes (:max-nodes config))
                    (some? (:event-matcher config)) (assoc :event-matcher (:event-matcher config)))
-        lts (graph/->lts all-bthreads lts-opts)
-        truncated? (:truncated lts)
+        lts (graph/->lts program-bthreads
+                         (cond-> lts-opts
+                           ;; Composed safety bthreads can keep apart states
+                           ;; that differ in what a spawned bthread captured.
+                           ;; Without them, the state key has to.
+                           monitored? (assoc :instance-key (interning-instance-key))))
+        program-liveness-violation (liveness/liveness-violation lts)
+        monitored (when monitored?
+                    (monitor/check-monitors
+                     lts
+                     (bthread-map/coerce :safety-bthreads
+                                         (:safety-bthreads config)
+                                         {:allow-nil? true})
+                     (assoc lts-opts
+                            :liveness? (nil? program-liveness-violation))))
+        truncated? (or (:truncated lts) (:truncated monitored))
         tree (path-tree lts)
 
         ;; Collect all violations (each find-* returns a vector)
         livelocks (livelock/find-livelocks lts config)
         ;; Don't report liveness violations if truncated (likely false positives)
         liveness-violation  (when-not truncated?
-                              (liveness/liveness-violation lts))
-        safety-violations (find-safety-violations lts tree)
+                              (or program-liveness-violation
+                                  (:liveness-violation monitored)))
+        safety-violations (into (find-safety-violations lts tree)
+                                (:safety-violations monitored))
         ;; Don't report deadlocks if truncated (likely false positives)
         deadlocks (when-not truncated?
                     (find-deadlocks lts tree config))

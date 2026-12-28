@@ -5,6 +5,13 @@ commit count at release time. All modules share the same version.
 
 ## 5.3 (unreleased)
 
+### Experimental: check safety bthreads after building the LTS
+
+`check/check` accepts `:safety-mode :monitored`. It builds the LTS without
+`:safety-bthreads`, then runs each of them over it separately, so their states
+no longer multiply the program's. The default, `:composed`, is unchanged. See
+[monitored-safety-bthreads.md](doc/state-space/monitored-safety-bthreads.md).
+
 ### `pavlov-web` has moved
 
 `tech.thomascothran/pavlov-web` and its examples now live in
