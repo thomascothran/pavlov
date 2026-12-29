@@ -11,7 +11,8 @@
  {:test {:extra-paths ["modules/pavlov/test" "modules/pavlov-devtools/test" "modules/pavlov-explorer/test"]
          :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}
                       lambdaisland/kaocha {:mvn/version "1.91.1392"}
-                      org.clojure/math.combinatorics {:mvn/version "0.3.0"}}
+                      org.clojure/math.combinatorics {:mvn/version "0.3.0"}
+                      clj-kondo/clj-kondo {:mvn/version "2025.10.23"}}
          :exec-fn kaocha.runner/exec-fn}
   :dev {:extra-deps {clj-statecharts/clj-statecharts {:mvn/version "0.1.7"}
                      org.clojure/clojurescript {:mvn/version "1.12.134"}

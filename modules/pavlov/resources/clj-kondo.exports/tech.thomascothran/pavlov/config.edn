@@ -1,1 +1,5 @@
-{:lint-as {tech.thomascothran.pavlov.bthread/thread clojure.core/fn}}
+{:lint-as {tech.thomascothran.pavlov.bthread/thread clojure.core/fn}
+ :hooks {:analyze-call {tech.thomascothran.pavlov.bthread/scenario
+                        tech.thomascothran.pavlov.hooks.scenario/analyze}}
+ ;; Opt in with {:linters {:pavlov/scenario-closes-over-local {:level :warning}}}
+ :linters {:pavlov/scenario-closes-over-local {:level :off}}}
