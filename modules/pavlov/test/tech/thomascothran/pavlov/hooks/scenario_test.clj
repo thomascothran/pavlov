@@ -21,6 +21,8 @@
       (spit config-file
             (pr-str (cond-> {:config-paths [export-dir]}
                       level (assoc :linters {:pavlov/scenario-closes-over-local
+                                             {:level level}
+                                             :pavlov/scenario-steps-not-literal
                                              {:level level}}))))
       (:findings
        (with-in-str (str "(ns example (:require [tech.thomascothran.pavlov.bthread :as b]))\n"
@@ -88,9 +90,26 @@
     (testing description
       (is (= [] (closed-over body))))))
 
+(deftest reports-steps-that-are-not-a-vector-in-the-call
+  (let [reported (fn [body]
+                   (->> (findings :warning body)
+                        (filter #(= :pavlov/scenario-steps-not-literal (:type %)))
+                        (mapv (juxt :row :col))))]
+    (doseq [[description expected body]
+            [["a local" [[2 29]] "(defn f [steps] (b/scenario steps))"]
+             ["a top-level var" [[2 39]] "(def steps []) (defn f [] (b/scenario steps {}))"]
+             ["a computed vector" [[2 25]] "(defn f [x] (b/scenario (into [] x)))"]
+             ["a vector, with a function's name in it" []
+              "(defn step [_] {}) (defn f [] (b/scenario [step {:wait-on #{:a}}]))"]
+             ["a vector threaded into the call" []
+              "(defn f [] (-> [{:wait-on #{:a}}] (b/scenario {})))"]]]
+      (testing description
+        (is (= expected (reported body)))))))
+
 (deftest is-off-until-enabled-and-hides-nothing-else
   (let [body "(defn f [fact] (b/scenario [{:request #{fact}}]))"]
-    (is (= [] (findings nil body))))
+    (is (= [] (findings nil body)))
+    (is (= [] (findings nil "(defn f [steps] (b/scenario steps))"))))
   (testing "clj-kondo still analyzes the scenario"
     (is (some #(str/includes? (:message %) "nope")
               (findings nil "(defn f [] (b/scenario [{:request #{nope}}]))")))))

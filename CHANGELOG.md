@@ -14,13 +14,21 @@ no longer multiply the program's. The default, `:composed`, is unchanged. See
 
 ### clj-kondo: scenario steps that close over a local
 
-The clj-kondo config that ships with Pavlov has a new linter,
-`:pavlov/scenario-closes-over-local`. It reports a `b/scenario` step that uses
+The clj-kondo config that ships with Pavlov has two new linters, both off by
+default.
+
+`:pavlov/scenario-closes-over-local` reports a `b/scenario` step that uses
 a local from outside the step, instead of reading it from `:state` or `:event`.
 The model checker cannot see a closed-over value, so it can merge two bthreads
-that differ only in that value and miss a violation. The linter is off by
-default. Enable it with
-`{:linters {:pavlov/scenario-closes-over-local {:level :warning}}}`.
+that differ only in that value and miss a violation.
+
+`:pavlov/scenario-steps-not-literal` reports a call such as `(b/scenario steps)`,
+whose steps are not a vector written in the call, since the first linter cannot
+check them.
+
+Enable them with
+`{:linters {:pavlov/scenario-closes-over-local {:level :warning}
+            :pavlov/scenario-steps-not-literal {:level :warning}}}`.
 
 ### `pavlov-web` has moved
 

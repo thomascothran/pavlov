@@ -1,5 +1,7 @@
 (ns tech.thomascothran.pavlov.hooks.scenario
-  "Linter `:pavlov/scenario-closes-over-local`: a step of `b/scenario` may only
+  "Two linters for `b/scenario`.
+
+  `:pavlov/scenario-closes-over-local`: a step of `b/scenario` may only
   use locals bound inside that step.
 
   The model checker tells bthreads apart by their state and current bid. It
@@ -7,8 +9,11 @@
   in that value look like one, and one of them is never explored. Put the value
   in `:initial-state`, and read it from the step's `:state`.
 
-  The options map is not checked, and neither are steps that are not written as
-  a literal vector."
+  The options map is not checked.
+
+  `:pavlov/scenario-steps-not-literal`: the steps must be a vector written in the
+  call. In `(b/scenario steps)`, the first linter cannot see what they use. An
+  item of the vector may be the name of a function."
   (:require [clj-kondo.hooks-api :as api]))
 
 (declare check check-all)
@@ -155,5 +160,15 @@
   [{:keys [node]}]
   (let [steps (second (:children node))
         outer (into #{} (filter symbol?) (keys (api/env)))]
-    (when (and steps (api/vector-node? steps) (seq outer))
-      (check-all (:children steps) outer))))
+    (cond
+      (nil? steps) nil
+
+      (api/vector-node? steps)
+      (when (seq outer)
+        (check-all (:children steps) outer))
+
+      :else
+      (api/reg-finding!
+       (assoc (meta (if (:row (meta steps)) steps node))
+              :type :pavlov/scenario-steps-not-literal
+              :message "Write the scenario's steps as a vector in the call, so that what they use can be checked.")))))
