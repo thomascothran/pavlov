@@ -1561,3 +1561,16 @@
       (is (nil? passing))
       (is (= {:impossible-where [[:order/submit [:custom/vip? :blocked]]]}
              failing)))))
+
+(deftest a-step-is-run-once-per-local-state-and-event
+  (testing "An unrelated bthread does not make the checker re-run a step"
+    (let [calls (atom 0)
+          counted (b/scenario [{:wait-on #{:tick}}
+                               (fn [_]
+                                 (swap! calls inc)
+                                 {:bid {:wait-on #{:never}}})])]
+      (check/check {:bthreads {:counted counted
+                               :ticker (b/bids [{:request #{:tick}}])
+                               :other (b/bids (repeat 20 {:request #{:noise}}))}
+                    :check-deadlock? false})
+      (is (= 1 @calls)))))

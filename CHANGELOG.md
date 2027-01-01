@@ -11,6 +11,25 @@ commit count at release time. All modules share the same version.
 [pavlov-web](https://github.com/thomascothran/pavlov-web), which releases from
 `5.4` onward. The artifact name and namespaces are unchanged.
 
+### The model checker is faster
+
+`check/check` and `graph/->lts` run a step function once for each bthread state
+and event, and reuse the result, rather than running it again for every
+program state. On a real application's larger models, `check/check` is 4-9 times
+faster in a warm JVM, and about 3 times faster in a fresh one.
+
+Results are shared by bthreads with the same name, state and bid. If spawned
+children differ only in data they closed over, the checker can now report false
+violations or miss real ones. Pass that data as state, e.g. with the
+`:initial-state` of `b/scenario`.
+
+The bids in a `graph/->lts` node no longer include `:bthreads`. Which children
+they held depended on the path that reached the node first.
+
+A step function that is not deterministic, because it reads a clock, a random
+number or an atom, has its first answer reused. Such a program was never
+checked reliably.
+
 ### Breaking change: runtime error events are no longer terminal
 
 Previously, Pavlov's runtime error events — `:pavlov/unhandled-step-fn-error`,

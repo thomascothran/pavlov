@@ -159,6 +159,13 @@
     (run! #(register! registry %) (identity-keys batch))
     error))
 
+(defn reused-error!
+  "Register the bthreads in `spawns`, each `[parent-name child-name child]`.
+  Return a `reused-bthread-instance` event if one was already registered, or
+  appears twice, or nil."
+  [registry spawns]
+  (check-spawns! registry spawns []))
+
 (defn init-error!
   "Check the bthreads of a program's initial state. Return a
   `reused-bthread-instance` event, or nil.

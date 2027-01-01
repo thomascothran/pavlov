@@ -659,3 +659,27 @@
           lts (graph/->lts {:cyclic cyclic} {:max-nodes 20})]
       (is (not (:truncated lts)))
       (is (= 2 (count (:nodes lts)))))))
+
+#?(:clj
+   (deftest lts-of-a-bthread-that-respawns-itself-is-finite
+     (letfn [(looper [data]
+               (b/scenario [{:wait-on #{:tick}}
+                            (fn [_] {:bid {:bthreads {:looper (looper data)}}})]))]
+       (let [lts (graph/->lts {:ticker {:request #{:tick}}
+                               :looper (looper {:on [:tick]})}
+                              {:max-nodes 50})]
+         (is (not (:truncated lts)))
+         (is (= 1 (count (:nodes lts)))
+             "each replacement is the same as the bthread it replaces")))))
+
+(deftest lts-bids-leave-out-spawned-children
+  (let [child #(b/bids [{:wait-on #{:never}}])
+        bids (->> (graph/->lts
+                   {:env (b/bids [{:request #{:go}}])
+                    :parent (b/step (fn [_ event]
+                                      [nil (cond-> {:wait-on #{:go}}
+                                             event (assoc :bthreads {:child (child)}))]))}
+                   {})
+                  :nodes vals (map :bthread->bid))]
+    (is (some #(contains? % :child) bids) "the child is live in some node")
+    (is (not-any? #(contains? (:parent %) :bthreads) bids))))

@@ -207,6 +207,10 @@
 
   ## Performance
 
+  The model checker runs a step function once for each bthread state and event
+  it meets, and reuses the result. Steps must therefore be deterministic: one
+  that reads a clock or an atom has its first answer reused.
+
   The model checker explores all reachable states. Use `:max-nodes` to
   limit exploration for large state spaces:
 
@@ -420,6 +424,37 @@
                        {:request #{:c}}])})
       (find-impossible-events {:possible #{:d}})))
 
+(defn- find-violations
+  "The categorized violations in `lts`, or nil when there are none."
+  [lts config]
+  (let [truncated? (:truncated lts)
+        tree (path-tree lts)
+
+        ;; Collect all violations (each find-* returns a vector)
+        livelocks (livelock/find-livelocks lts config)
+        ;; Don't report liveness violations if truncated (likely false positives)
+        liveness-violation  (when-not truncated?
+                              (liveness/liveness-violation lts))
+        safety-violations (find-safety-violations lts tree)
+        ;; Don't report deadlocks if truncated (likely false positives)
+        deadlocks (when-not truncated?
+                    (find-deadlocks lts tree config))
+
+        ;; Don't report impossible events if truncated (likely false negatives)
+        impossible (when-not truncated?
+                     (find-impossible-events lts config))
+        impossible-where (when-not truncated?
+                           (find-impossible-where-events lts config))]
+    ;; Only include non-empty categories
+    (cond-> nil
+      (seq impossible) (assoc :impossible impossible)
+      (seq impossible-where) (assoc :impossible-where impossible-where)
+      (seq livelocks) (assoc :livelocks livelocks)
+      (seq liveness-violation) (assoc :liveness-violation liveness-violation)
+      (seq safety-violations) (assoc :safety-violations safety-violations)
+      (seq deadlocks) (assoc :deadlocks deadlocks)
+      truncated? (assoc :truncated true))))
+
 (defn check
   "Model check a behavioral program for safety violations.
 
@@ -457,40 +492,10 @@
      :truncated true}  ;; optional flag when max-nodes exceeded"
   [config]
   (validate-possible-where! (:possible-where config) (:event-matcher config))
-  (let [all-bthreads (assemble-bthreads config)
-        ;; Build LTS graph
-        lts-opts (cond-> {}
-                   (:max-nodes config) (assoc :max-nodes (:max-nodes config))
-                   (some? (:event-matcher config)) (assoc :event-matcher (:event-matcher config)))
-        lts (graph/->lts all-bthreads lts-opts)
-        truncated? (:truncated lts)
-        tree (path-tree lts)
-
-        ;; Collect all violations (each find-* returns a vector)
-        livelocks (livelock/find-livelocks lts config)
-        ;; Don't report liveness violations if truncated (likely false positives)
-        liveness-violation  (when-not truncated?
-                              (liveness/liveness-violation lts))
-        safety-violations (find-safety-violations lts tree)
-        ;; Don't report deadlocks if truncated (likely false positives)
-        deadlocks (when-not truncated?
-                    (find-deadlocks lts tree config))
-
-        ;; Don't report impossible events if truncated (likely false negatives)
-        impossible (when-not truncated?
-                     (find-impossible-events lts config))
-        impossible-where (when-not truncated?
-                           (find-impossible-where-events lts config))
-
-        ;; Build categorized result map - only include non-empty categories
-        result (cond-> nil
-                 (seq impossible) (assoc :impossible impossible)
-                 (seq impossible-where) (assoc :impossible-where impossible-where)
-                 (seq livelocks) (assoc :livelocks livelocks)
-                 (seq liveness-violation) (assoc :liveness-violation liveness-violation)
-                 (seq safety-violations) (assoc :safety-violations safety-violations)
-                 (seq deadlocks) (assoc :deadlocks deadlocks)
-                 truncated? (assoc :truncated true))]
-
-    ;; Return nil if no violations and not truncated
-    (when result (vary-meta result assoc :lts lts))))
+  (let [exploration (graph/explore (assemble-bthreads config)
+                                   (select-keys config [:max-nodes :event-matcher]))]
+    ;; Most checks find nothing, so describe the nodes in full, for the
+    ;; reported states, only once there is something to report.
+    (when (find-violations (graph/exploration->outline exploration) config)
+      (let [lts (graph/exploration->lts exploration)]
+        (vary-meta (find-violations lts config) assoc :lts lts)))))
